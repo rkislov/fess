@@ -13,10 +13,13 @@ import (
 )
 
 type entry struct {
+	// Only admission counters keep a time-ordered list of accepted hits.
+	hits    []int64
 	value   int64
 	expires time.Time
 }
 type Client struct {
+	started  time.Time
 	mu       sync.Mutex
 	values   map[string]entry
 	subs     map[*Subscription]bool
@@ -41,7 +44,7 @@ func (r *Result) Err() error             { return r.err }
 func (r *Result) Result() (int64, error) { return r.n, r.err }
 func (r *Result) Int64() (int64, error)  { return r.n, r.err }
 func New() *Client {
-	c := &Client{values: make(map[string]entry), subs: make(map[*Subscription]bool), done: make(chan struct{})}
+	c := &Client{started: time.Now(), values: make(map[string]entry), subs: make(map[*Subscription]bool), done: make(chan struct{})}
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()
