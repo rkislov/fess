@@ -44,7 +44,13 @@ func reloadTLSTable(db *sql.DB, tlsStore *tlssites.Store) {
 		return
 	}
 	tlsStore.Swap(snap)
-	log.Printf("tls site certificates loaded count=%d", len(snap.Entries))
+	certificates := 0
+	for _, entry := range snap.Entries {
+		if len(entry.Cert.Certificate) != 0 {
+			certificates++
+		}
+	}
+	log.Printf("tls site certificates loaded count=%d", certificates)
 }
 
 func subscribeRoutingUpdates(db *sql.DB, state *runtimebus.Client, defaultUpstream *url.URL, store *routing.Store, tlsStore *tlssites.Store) {

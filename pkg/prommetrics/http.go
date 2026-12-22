@@ -13,12 +13,34 @@ import (
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	wrote  bool
 }
 
 func (w *statusRecorder) WriteHeader(code int) {
-	w.status = code
+	if !w.wrote && (code >= 200 || code == http.StatusSwitchingProtocols) {
+		w.status = code
+		w.wrote = true
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
+
+func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusRecorder) Write(b []byte) (int, error) {
+	if !w.wrote {
+		w.status, w.wrote = http.StatusOK, true
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusRecorder) FlushError() error {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *statusRecorder) Flush() { _ = w.FlushError() }
 
 // Middleware records request counts and latency for Prometheus.
 func Middleware(service string, next http.Handler) http.Handler {

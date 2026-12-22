@@ -525,13 +525,13 @@ paths:
       - $ref: "#/components/parameters/UUID"
     get:
       tags: [sites]
-      summary: TLS flags (no private key)
+      summary: TLS and HTTP/3 settings (no private key)
       responses:
         "200":
-          description: "`{ tls_enabled, tls_has_certificate }`"
+          description: "`{ tls_enabled, tls_has_certificate, certificate_id, certificate_name, http3_enabled, http3_advertise, http3_max_age }`"
     put:
       tags: [sites]
-      summary: Set site TLS PEM (legacy) or enable flag
+      summary: Set site TLS certificate and HTTP/3 settings
       requestBody:
         content:
           application/json:
@@ -544,6 +544,23 @@ paths:
                   type: string
                 tls_key_pem:
                   type: string
+                certificate_id:
+                  type: string
+                  description: Certificate UUID; empty detaches the certificate.
+                http3_enabled:
+                  type: boolean
+                  default: false
+                  description: Requires TLS and a configured HTTP/3 UDP listener. Omitted fields retain their current values. Disabling TLS disables HTTP/3 and its advertisement.
+                http3_advertise:
+                  type: boolean
+                  default: false
+                  description: Advertise h3 using Alt-Svc only while the UDP listener is running and this site has HTTP/3 enabled. Otherwise TLS responses send Alt-Svc clear.
+                http3_max_age:
+                  type: integer
+                  default: 300
+                  minimum: 0
+                  maximum: 86400
+                  description: Alt-Svc cache lifetime in seconds. Public UDP port is WAF_HTTP3_ADVERTISE_PORT (default 443).
       responses:
         "200":
           description: Updated

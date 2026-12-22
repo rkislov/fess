@@ -31,6 +31,13 @@ import (
 )
 
 func New(ctx context.Context, db *sql.DB, state *runtimebus.Client) (http.Handler, *tls.Config, error) {
+	handler, tlsConfig, _, err := NewWithHTTP3(ctx, db, state, 0)
+	return handler, tlsConfig, err
+}
+
+// NewWithHTTP3 shares routing, WAF, rate limits and logs across all protocols.
+// A zero advertised port leaves HTTP/3 disabled until explicitly configured.
+func NewWithHTTP3(ctx context.Context, db *sql.DB, state *runtimebus.Client, http3Port int) (http.Handler, *tls.Config, *HTTP3, error) {
 	target := strings.TrimSpace(getenv("UPSTREAM_URL", ""))
 	failMode := getenv("WAF_FAIL_MODE", "open")
 
@@ -38,12 +45,12 @@ func New(ctx context.Context, db *sql.DB, state *runtimebus.Client) (http.Handle
 	if target != "" && !strings.EqualFold(target, "splash") && !strings.EqualFold(target, "fess") {
 		u, err := url.Parse(target)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid UPSTREAM_URL: %w", err)
+			return nil, nil, nil, fmt.Errorf("invalid UPSTREAM_URL: %w", err)
 		}
 		upstream = u
 	}
 	if _, err := logbatch.Start(db); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	initGeoPath := getenv("GEOIP_MMDB_PATH", "")
 	initASNPath := getenv("GEOIP_ASN_MMDB_PATH", "")
@@ -261,14 +268,17 @@ func New(ctx context.Context, db *sql.DB, state *runtimebus.Client) (http.Handle
 		}
 	})
 
-	wrapped := prommetrics.Middleware("waf-gateway", handler)
+	h3 := newHTTP3(tlsStore, http3Port)
+	wrapped := prommetrics.Middleware("waf-gateway", h3.wrap(handler, tlsStore))
 	tlsCfg := &tls.Config{
 		MinVersion:     tls.VersionTLS12,
 		GetCertificate: tlsStore.GetCertificate,
 		NextProtos:     []string{"h2", "http/1.1"},
 	}
 
-	return loggingMiddleware(wrapped, ipRes), tlsCfg, nil
+	logged := loggingMiddleware(wrapped, ipRes)
+	h3.installHandler(logged)
+	return logged, tlsCfg, h3, nil
 }
 
 func Close() error {
@@ -326,6 +336,7 @@ func writeWAFLog(ctx context.Context, db *sql.DB, r *http.Request, decision engi
 		"policy_mode":    decision.PolicyMode,
 		"effective":      effectiveAction,
 		"originalAction": decision.Action,
+		"http_version":   r.Proto,
 	})
 	h := publicHostHeader(r, ipRes)
 	srcIP := ipRes.ClientHost(r)
@@ -352,7 +363,7 @@ func loggingMiddleware(next http.Handler, ipRes *clientip.Resolver) http.Handler
 			client = r.RemoteAddr
 		}
 		log.Printf(
-			"method=%s path=%s status=%d bytes=%d upgrade=%q client=%s remote=%s latency=%s",
+			"method=%s path=%s status=%d bytes=%d upgrade=%q client=%s remote=%s latency=%s protocol=%s",
 			r.Method,
 			r.URL.Path,
 			lw.status,
@@ -361,6 +372,7 @@ func loggingMiddleware(next http.Handler, ipRes *clientip.Resolver) http.Handler
 			client,
 			r.RemoteAddr,
 			time.Since(start),
+			r.Proto,
 		)
 	})
 }
@@ -370,6 +382,8 @@ type loggingResponseWriter struct {
 	status int
 	bytes  int
 }
+
+func (w *loggingResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *loggingResponseWriter) WriteHeader(status int) {
 	w.status = status

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -94,11 +95,21 @@ func run() (runErr error) {
 	admin := flags.String("admin", env("FESS_ADMIN_ADDR", "127.0.0.1:8082"), "management UI and API listener")
 	httpAddr := flags.String("http", env("WAF_LISTEN_ADDR", ":80"), "WAF HTTP listener")
 	httpsAddr := flags.String("https", env("WAF_TLS_LISTEN_ADDR", ":443"), "WAF HTTPS listener; empty disables")
+	http3Addr := flags.String("http3", env("WAF_HTTP3_LISTEN_ADDR", ""), "WAF HTTP/3 UDP listener; empty disables")
+	http3Port := flags.String("http3-port", env("WAF_HTTP3_ADVERTISE_PORT", "443"), "public HTTP/3 UDP port for Alt-Svc")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	advertisePort := 0
+	if *http3Addr != "" {
+		var err error
+		advertisePort, err = strconv.Atoi(*http3Port)
+		if err != nil || advertisePort < 1 || advertisePort > 65535 {
+			return fmt.Errorf("http3-port must be between 1 and 65535")
+		}
 	}
 	if err := os.MkdirAll(*data, 0700); err != nil {
 		return err
@@ -149,10 +160,11 @@ func run() (runErr error) {
 	if err != nil {
 		return err
 	}
-	gw, tlsConfig, err := gateway.New(ctx, d, bus)
+	gw, tlsConfig, h3, err := gateway.NewWithHTTP3(ctx, d, bus, advertisePort)
 	if err != nil {
 		return err
 	}
+	defer h3.Close()
 	management := http.NewServeMux()
 	management.Handle("/api/", apiHandler)
 	management.Handle("/healthz", apiHandler)
@@ -193,11 +205,20 @@ func run() (runErr error) {
 		servers = append(servers, &http.Server{ConnContext: clientip.CaptureNetworkPeer, Handler: ep.handler, TLSConfig: ep.tls, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 90 * time.Second})
 		listeners[len(listeners)-1] = ln
 	}
-	errs := make(chan error, len(servers))
+	// Bind UDP before starting TCP, so a failed QUIC listener cannot be advertised.
+	if *http3Addr != "" {
+		if err := h3.Listen(*http3Addr); err != nil {
+			return err
+		}
+	}
+	errs := make(chan error, len(servers)+1)
+	if *http3Addr != "" {
+		go func() { errs <- h3.Serve() }()
+	}
 	for i, srv := range servers {
 		go func(s *http.Server, ln net.Listener) { errs <- s.Serve(ln) }(srv, listeners[i])
 	}
-	log.Printf("FESS %s ready; database=%s admin=%s http=%s https=%s", version, *backend, *admin, *httpAddr, *httpsAddr)
+	log.Printf("FESS %s ready; database=%s admin=%s http=%s https=%s http3_udp=%s", version, *backend, *admin, *httpAddr, *httpsAddr, *http3Addr)
 	var serveErr error
 	select {
 	case <-ctx.Done():
@@ -206,12 +227,21 @@ func run() (runErr error) {
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	// Drain TCP and QUIC concurrently within the same shutdown deadline.
+	shutdowns := make(chan error, len(servers)+1)
 	for _, s := range servers {
-		if err := s.Shutdown(shutdownCtx); err != nil {
-			s.Close()
-			if serveErr == nil {
-				serveErr = err
+		go func() {
+			err := s.Shutdown(shutdownCtx)
+			if err != nil {
+				s.Close()
 			}
+			shutdowns <- err
+		}()
+	}
+	go func() { shutdowns <- h3.Shutdown(shutdownCtx) }()
+	for range len(servers) + 1 {
+		if err := <-shutdowns; err != nil && serveErr == nil {
+			serveErr = err
 		}
 	}
 	if errors.Is(serveErr, http.ErrServerClosed) {

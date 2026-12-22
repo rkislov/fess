@@ -16,6 +16,9 @@ export default defineNuxtConfig({
   nitro: {
     preset: 'static',
   },
+  vite: {
+    build: { minify: 'esbuild', cssMinify: 'esbuild', sourcemap: false },
+  },
   runtimeConfig: {
     public: {
       apiBase: process.env.NUXT_PUBLIC_API_BASE || '/api/v1',

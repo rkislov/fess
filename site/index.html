@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="FESS — открытый WAF и reverse proxy. Политики защиты, HTTP/3, TLS/ACME, XDP и журналы в одном приложении.">
+  <meta name="theme-color" content="#f3f1eb">
+  <title>FESS — защита веб-приложений под вашим контролем</title>
+  <link rel="stylesheet" href="assets/site.css">
+  <script type="module" src="assets/site.js"></script>
+</head>
+<body>
+  <header class="top container">
+    <a class="wordmark" href="./" aria-label="FESS — главная"><span class="mark" aria-hidden="true">F</span>FESS<span class="wordmark-sub">Frontend Security Server</span></a>
+    <nav aria-label="Навигация"><a href="#features">Возможности</a><a href="#install">Установка</a><a href="https://github.com/rkislov/fess">GitHub <span aria-hidden="true">↗</span></a></nav>
+  </header>
+  <main>
+    <section class="hero container">
+      <div class="eyebrow"><span class="signal" aria-hidden="true"></span>ОТКРЫТЫЙ WAF · APACHE 2.0</div>
+      <h1>Ваши приложения.<br>Ваши правила.<br><span>Ваша защита.</span></h1>
+      <div class="hero-bottom"><p>WAF и reverse proxy с веб-панелью.<br>От сетевого пакета до правила приложения —<br class="desktop"> всё на вашем сервере.</p><div class="actions"><a class="button primary" href="#install">Установить FESS <span aria-hidden="true">↗</span></a><a class="text-link" href="https://github.com/rkislov/fess/releases/latest">Скачать релиз →</a></div></div>
+      <div class="facts"><span>Один Go-бинарник</span><span>SQLite / PostgreSQL</span><span>Linux · разные архитектуры</span><span>HTTP/1.1 · HTTP/2 · HTTP/3</span></div>
+    </section>
+    <section id="features" class="features container">
+      <div class="section-heading"><span class="eyebrow">01 / ВОЗМОЖНОСТИ</span><h2>Защита на каждом уровне.</h2></div>
+      <div class="flow" aria-label="Путь запроса: клиент, XDP, WAF, приложение"><span>Клиент</span><b aria-hidden="true">→</b><span>XDP <small>опционально</small></span><b aria-hidden="true">→</b><span class="flow-waf">FESS WAF</span><b aria-hidden="true">→</b><span>Приложение</span></div>
+      <div class="feature-grid">
+        <article><span class="index">/ 01</span><h3>Правила приложений</h3><p>Политики и конструктор правил, профили приложений, режим наблюдения и публикация изменений без перезапуска.</p><a href="https://github.com/rkislov/fess/blob/main/docs/waf-feed.md">Работа с политиками ↗</a></article>
+        <article><span class="index">/ 02</span><h3>Сеть и нагрузка</h3><p>XDP для выбранных TCP/UDP-портов: бюджеты пакетов и байтов, защита от Ping Flood, временные блокировки и история событий.</p><a href="https://github.com/rkislov/fess/blob/main/docs/xdp.md">Возможности XDP ↗</a></article>
+        <article><span class="index">/ 03</span><h3>Современный шлюз</h3><p>TLS и ACME, HTTP/3 с включением по доменам, потоковые ответы и несколько upstream с выбором балансировки.</p><a href="https://github.com/rkislov/fess/blob/main/docs/http3.md">Включение HTTP/3 ↗</a></article>
+        <article><span class="index">/ 04</span><h3>События в одном месте</h3><p>Журналы WAF и доступа, метрики, проверки файлов через ClamAV, индикаторы угроз, защита от ботов и экспорт SIEM.</p><a href="https://github.com/rkislov/fess/blob/main/docs/admin-guide.md">Руководство администратора ↗</a></article>
+      </div>
+    </section>
+    <section id="install" class="install">
+      <div class="container install-grid"><div><span class="eyebrow">02 / НАЧАЛО РАБОТЫ</span><h2>Одна команда.<br>Установка и обновление.</h2><p>Установщик определит архитектуру, выберет DEB, RPM или переносимую сборку и проверит контрольную сумму.</p><p class="muted">Нужны Python 3.8+ и curl. Для XDP — Linux 5.15+ с поддержкой BPF. Особенности дистрибутивов описаны в инструкции.</p></div>
+        <div class="terminal"><div class="terminal-bar"><span>LINUX / TERMINAL</span><button id="copy-install" type="button">Копировать</button></div><pre><code id="install-command">curl --retry 3 -fsSLo install-linux.py https://raw.githubusercontent.com/rkislov/fess/main/scripts/install-linux.py &amp;&amp; python3 install-linux.py</code></pre><p id="copy-status" role="status" aria-live="polite"></p><div class="terminal-note">После установки задайте пароль администратора и запустите службу. Перед обновлением сохраните резервную копию.</div><a href="https://github.com/rkislov/fess#установка-на-linux">Полная инструкция по установке ↗</a></div>
+      </div>
+    </section>
+    <section class="resources container"><div><span class="eyebrow">03 / ПРОЕКТ</span><h2>Исходники открыты.<br>Управление у вас.</h2></div><div class="resource-links"><a href="https://github.com/rkislov/fess/releases"><span>Релизы и пакеты<small>fess · fess-xdp · исходники</small></span><b aria-hidden="true">↗</b></a><a href="https://github.com/rkislov/fess/blob/main/docs/openapi.yaml"><span>OpenAPI<small>Интеграции и автоматизация</small></span><b aria-hidden="true">↗</b></a><a href="https://github.com/rkislov/fess/issues"><span>Ошибки и предложения<small>Обсуждение развития проекта</small></span><b aria-hidden="true">↗</b></a></div></section>
+  </main>
+  <footer class="container"><span class="wordmark">FESS</span><p>Роман Сергеевич Кислов · <a href="https://github.com/rkislov">@rkislov</a></p><a href="https://github.com/rkislov/fess/blob/main/LICENSE">Apache License 2.0 ↗</a></footer>
+</body>
+</html>
