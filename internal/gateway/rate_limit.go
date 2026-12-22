@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -97,12 +98,13 @@ func applyRateLimitGate(
 	}
 	host := publicHostHeader(r, ipRes)
 	path := r.URL.Path
-	allowed, detail := ratelimit.Check(r.Context(), state, cfg, clientHost, host, path, mr.BackendName)
+	allowed, detail, retry := ratelimit.CheckWithRetry(r.Context(), state, cfg, clientHost, host, path, mr.BackendName)
 	if allowed {
 		return rateLimitGateResult{}
 	}
 	writeRateLimitLog(r.Context(), db, r, mr, ipRes, detail, cfg)
 	writeProxyAccessLog(r.Context(), db, r, mr, "rate_limit", ipRes)
+	w.Header().Set("Retry-After", strconv.FormatInt(1+int64((retry-1)/time.Second), 10))
 	writeFESSError(w, http.StatusTooManyRequests, pageError, "Слишком много запросов", "Сработал rate limit FESS. Подождите и повторите попытку.")
 	return rateLimitGateResult{Responded: true}
 }
