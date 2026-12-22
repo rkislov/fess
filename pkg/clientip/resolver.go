@@ -66,7 +66,9 @@ func (r *Resolver) TrustsForwardedHeaders() bool {
 // TrustsRequest reports whether this request arrived from a configured trusted proxy.
 // Forwarded headers should only be honored when this is true.
 func (r *Resolver) TrustsRequest(req *http.Request) bool {
-	if r.empty() || req == nil {
+	// The native QUIC listener receives UDP directly. TCP proxy trust must not
+	// grant authority to forwarded headers on this separate ingress.
+	if r.empty() || req == nil || req.ProtoMajor >= 3 {
 		return false
 	}
 	peer := peerIP(req)

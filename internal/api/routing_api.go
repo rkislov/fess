@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -166,21 +167,27 @@ func backendByIDHandler(w http.ResponseWriter, r *http.Request, db *sql.DB, stat
 }
 
 type siteTLSPutRequest struct {
-	TLSEnabled    *bool   `json:"tls_enabled"`
-	TLSCertPem    *string `json:"tls_cert_pem"`
-	TLSKeyPem     *string `json:"tls_key_pem"`
-	CertificateID *string `json:"certificate_id"` // nil = не менять; "" = отвязать; uuid = взять PEM из УЦ
+	TLSEnabled     *bool   `json:"tls_enabled"`
+	TLSCertPem     *string `json:"tls_cert_pem"`
+	TLSKeyPem      *string `json:"tls_key_pem"`
+	CertificateID  *string `json:"certificate_id"` // nil = не менять; "" = отвязать; uuid = взять PEM из УЦ
+	HTTP3Enabled   *bool   `json:"http3_enabled"`
+	HTTP3Advertise *bool   `json:"http3_advertise"`
+	HTTP3MaxAge    *int    `json:"http3_max_age"`
 }
 
 func getSiteTLS(w http.ResponseWriter, r *http.Request, db *sql.DB, siteID string) {
 	var en bool
+	var h3Enabled, h3Advertise bool
+	var h3MaxAge int
 	var cert, key, certID, certName sql.NullString
 	err := db.QueryRowContext(r.Context(), `
 SELECT s.tls_enabled, s.tls_cert_pem, s.tls_key_pem,
-  COALESCE(s.certificate_id::text, ''), COALESCE(c.name, '')
+  COALESCE(s.certificate_id::text, ''), COALESCE(c.name, ''),
+  s.http3_enabled, s.http3_advertise, s.http3_max_age
 FROM sites s
 LEFT JOIN certificates c ON c.id = s.certificate_id
-WHERE s.id=$1::uuid`, siteID).Scan(&en, &cert, &key, &certID, &certName)
+WHERE s.id=$1::uuid`, siteID).Scan(&en, &cert, &key, &certID, &certName, &h3Enabled, &h3Advertise, &h3MaxAge)
 	if err == sql.ErrNoRows {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "site not found"})
 		return
@@ -195,15 +202,21 @@ WHERE s.id=$1::uuid`, siteID).Scan(&en, &cert, &key, &certID, &certName)
 		"tls_has_certificate": has,
 		"certificate_id":      strings.TrimSpace(certID.String),
 		"certificate_name":    strings.TrimSpace(certName.String),
+		"http3_enabled":       h3Enabled,
+		"http3_advertise":     h3Advertise,
+		"http3_max_age":       h3MaxAge,
 	})
 }
 
 func putSiteTLS(w http.ResponseWriter, r *http.Request, db *sql.DB, state *runtimebus.Client, siteID string, payload siteTLSPutRequest) {
 	var curEn bool
+	var h3Enabled, h3Advertise bool
+	var h3MaxAge int
 	var curCert, curKey, curCertID sql.NullString
 	err := db.QueryRowContext(r.Context(), `
-SELECT tls_enabled, tls_cert_pem, tls_key_pem, COALESCE(certificate_id::text, '')
-FROM sites WHERE id=$1::uuid`, siteID).Scan(&curEn, &curCert, &curKey, &curCertID)
+SELECT tls_enabled, tls_cert_pem, tls_key_pem, COALESCE(certificate_id::text, ''),
+  http3_enabled, http3_advertise, http3_max_age
+FROM sites WHERE id=$1::uuid`, siteID).Scan(&curEn, &curCert, &curKey, &curCertID, &h3Enabled, &h3Advertise, &h3MaxAge)
 	if err == sql.ErrNoRows {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "site not found"})
 		return
@@ -216,6 +229,29 @@ FROM sites WHERE id=$1::uuid`, siteID).Scan(&curEn, &curCert, &curKey, &curCertI
 	en := curEn
 	if payload.TLSEnabled != nil {
 		en = *payload.TLSEnabled
+	}
+	if payload.HTTP3Enabled != nil {
+		h3Enabled = *payload.HTTP3Enabled
+	}
+	if payload.HTTP3Advertise != nil {
+		h3Advertise = *payload.HTTP3Advertise
+	}
+	if payload.HTTP3MaxAge != nil {
+		h3MaxAge = *payload.HTTP3MaxAge
+	}
+	if h3MaxAge < 0 || h3MaxAge > 86400 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "http3_max_age must be between 0 and 86400 seconds"})
+		return
+	}
+	if !en {
+		if payload.HTTP3Enabled != nil && *payload.HTTP3Enabled {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "HTTP/3 requires TLS"})
+			return
+		}
+		h3Enabled = false
+	}
+	if !h3Enabled {
+		h3Advertise = false
 	}
 	cert := curCert.String
 	key := curKey.String
@@ -265,20 +301,27 @@ SELECT COALESCE(cert_pem, ''), COALESCE(key_pem, '') FROM certificates WHERE id=
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tls_enabled requires certificate from УЦ or non-empty tls_cert_pem and tls_key_pem"})
 		return
 	}
+	if en {
+		if _, err := tls.X509KeyPair([]byte(cert), []byte(key)); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid TLS certificate or private key"})
+			return
+		}
+	}
 
 	_, err = db.ExecContext(r.Context(), `
 UPDATE sites SET tls_enabled=$2,
   tls_cert_pem=NULLIF(trim($3), ''),
   tls_key_pem=NULLIF(trim($4), ''),
   certificate_id=NULLIF(trim($5), '')::uuid,
+  http3_enabled=$6, http3_advertise=$7, http3_max_age=$8,
   updated_at=NOW()
 WHERE id=$1::uuid`,
-		siteID, en, strings.TrimSpace(cert), strings.TrimSpace(key), certID)
+		siteID, en, strings.TrimSpace(cert), strings.TrimSpace(key), certID, h3Enabled, h3Advertise, h3MaxAge)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeAuditLog(r.Context(), db, "system", "update", "site_tls", siteID, nil, map[string]any{"tls_enabled": en, "certificate_id": certID})
+	writeAuditLog(r.Context(), db, "system", "update", "site_tls", siteID, nil, map[string]any{"tls_enabled": en, "certificate_id": certID, "http3_enabled": h3Enabled, "http3_advertise": h3Advertise, "http3_max_age": h3MaxAge})
 	if err := publishRoutingUpdate(r.Context(), state); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

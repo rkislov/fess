@@ -340,6 +340,23 @@
                     <p v-else class="text-[11px] text-slate-500">
                       Будет использован PEM из выбранного сертификата УЦ (в т.ч. ACME / самоподписанный).
                     </p>
+                    <fieldset class="space-y-3 rounded-lg border border-slate-700 p-3" :disabled="!tlsForm.enabled">
+                      <legend class="px-1 text-sm text-slate-300">HTTP/3 (QUIC)</legend>
+                      <label class="flex items-center gap-2 text-sm text-slate-400">
+                        <input v-model="tlsForm.http3_enabled" type="checkbox" class="rounded border-slate-600" />
+                        Принимать HTTP/3 для этого домена
+                      </label>
+                      <p class="text-xs text-slate-500">Использует тот же сертификат и политики WAF. На сервере должен быть включён и доступен UDP-порт HTTP/3.</p>
+                      <label class="flex items-center gap-2 text-sm text-slate-400">
+                        <input v-model="tlsForm.http3_advertise" type="checkbox" :disabled="!tlsForm.http3_enabled" class="rounded border-slate-600" />
+                        Предлагать браузерам HTTP/3 через Alt-Svc
+                      </label>
+                      <label class="block text-xs text-slate-400">
+                        Срок объявления Alt-Svc, секунд
+                        <input v-model.number="tlsForm.http3_max_age" type="number" min="0" max="86400" :disabled="!tlsForm.http3_enabled" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm" />
+                      </label>
+                      <p class="text-xs text-slate-500">Сначала проверьте HTTP/3 без объявления. После отключения объявления браузеры получат команду сбросить сохранённый Alt-Svc.</p>
+                    </fieldset>
                     <button type="button" class="rounded-lg bg-teal-700 px-4 py-2 text-sm text-white hover:bg-teal-600" :disabled="busy" @click="saveTls">
                       Сохранить TLS
                     </button>
@@ -547,7 +564,7 @@ const tlsMeta = reactive({
   certificate_id: '',
   certificate_name: '',
 })
-const tlsForm = reactive({ enabled: false, cert_pem: '', key_pem: '', certificate_id: '' })
+const tlsForm = reactive({ enabled: false, cert_pem: '', key_pem: '', certificate_id: '', http3_enabled: false, http3_advertise: false, http3_max_age: 300 })
 
 const newBackend = reactive({
   name: '',
@@ -888,12 +905,18 @@ async function loadTlsMeta(siteId: string) {
       tls_has_certificate: boolean
       certificate_id?: string
       certificate_name?: string
+      http3_enabled?: boolean
+      http3_advertise?: boolean
+      http3_max_age?: number
     }>(apiUrl(`/sites/${siteId}/tls`))
     tlsMeta.tls_enabled = data.tls_enabled
     tlsMeta.tls_has_certificate = data.tls_has_certificate
     tlsMeta.certificate_id = data.certificate_id || ''
     tlsMeta.certificate_name = data.certificate_name || ''
     tlsForm.enabled = data.tls_enabled
+    tlsForm.http3_enabled = data.http3_enabled ?? false
+    tlsForm.http3_advertise = data.http3_advertise ?? false
+    tlsForm.http3_max_age = data.http3_max_age ?? 300
     tlsForm.certificate_id = data.certificate_id || ''
     tlsForm.cert_pem = ''
     tlsForm.key_pem = ''
@@ -1000,6 +1023,9 @@ async function saveTls() {
     const body: Record<string, unknown> = {
       tls_enabled: true,
       certificate_id: tlsForm.certificate_id || '',
+      http3_enabled: tlsForm.http3_enabled,
+      http3_advertise: tlsForm.http3_enabled && tlsForm.http3_advertise,
+      http3_max_age: tlsForm.http3_max_age,
     }
     if (!tlsForm.certificate_id) {
       if (tlsForm.cert_pem.trim()) body.tls_cert_pem = tlsForm.cert_pem.trim()

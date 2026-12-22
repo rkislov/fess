@@ -178,6 +178,37 @@ func TestKernelUDPPortScope(t *testing.T) {
 	}
 }
 
+// QUIC payloads stay opaque to XDP. Check normal 1200-byte UDP datagrams with
+// malformed-length checks enabled, SYN-only limits, and shared temporary bans.
+func TestKernelQUICDatagramCompatibility(t *testing.T) {
+	packet := make([]byte, 14+20+8+1200)
+	copy(packet, ipv4Packet("198.51.100.5", 443, 0)[:14+20+8])
+	packet[14+9] = 17
+	binary.BigEndian.PutUint16(packet[14+2:14+4], uint16(len(packet)-14))
+	binary.BigEndian.PutUint16(packet[14+20+4:14+20+6], 1208)
+	c := kernelCollection(t, Config{
+		Ports:            []Port{{"tcp", 443}, {"udp", 443}},
+		GlobalBudget:     BudgetConfig{Enabled: true, SYNsPerSecond: 1, SYNBurst: 1},
+		MalformedPackets: MalformedConfig{Enabled: true, InvalidLengths: true, InvalidTCPFlags: true},
+		TemporaryBlocks:  TemporaryBlockConfig{Enabled: true, SocketPath: "/run/fess-xdp/blocks.sock", TTLSeconds: 60},
+	})
+	for i := 0; i < 10; i++ {
+		if action(t, c, packet) != 2 {
+			t.Fatal("normal QUIC-sized datagram rejected")
+		}
+	}
+	if err := addTemporaryBan(c.Maps["temporary_bans"], netip.MustParseAddr("198.51.100.5"), 60); err != nil {
+		t.Fatal(err)
+	}
+	if action(t, c, packet) != 1 {
+		t.Fatal("temporary ban did not cover UDP/443")
+	}
+	binary.BigEndian.PutUint16(packet[14+20+2:14+20+4], 8443)
+	if action(t, c, packet) != 2 {
+		t.Fatal("temporary ban affected unprotected UDP port")
+	}
+}
+
 func icmpPacket(v6 bool, src string, kind byte) []byte {
 	var b []byte
 	if v6 {

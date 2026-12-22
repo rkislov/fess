@@ -17,10 +17,38 @@ type Snapshot struct {
 	Entries []Entry
 }
 
-// Entry is one site TLS certificate with its host pattern for SNI matching.
+// Entry is one site with its host pattern for SNI matching. Disabled sites / TLS
+// have no certificate, but remain as HTTP/3 opt-out entries before wildcards.
 type Entry struct {
-	HostPattern string
-	Cert        tls.Certificate
+	HostPattern    string
+	Cert           tls.Certificate
+	HTTP3Enabled   bool
+	HTTP3Advertise bool
+	HTTP3MaxAge    int
+}
+
+// Lookup uses the same priority order as TLS certificate selection. A disabled
+// HTTP/3 entry must not fall through to a later wildcard certificate.
+func (s *Store) Lookup(host string) (Entry, bool) {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return Entry{}, false
+	}
+	for _, e := range s.Current().Entries {
+		if routing.HostMatch(e.HostPattern, host) {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+// GetHTTP3Certificate requires an explicitly enabled SNI, including on resumed
+// connections (the HTTP/3 server also rechecks the site on every request).
+func (s *Store) GetHTTP3Certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	if e, ok := s.Lookup(hello.ServerName); ok && e.HTTP3Enabled && len(e.Cert.Certificate) != 0 {
+		return &e.Cert, nil
+	}
+	return nil, fmt.Errorf("HTTP/3 is disabled for server name %q", hello.ServerName)
 }
 
 // Store is an atomic TLS credential snapshot for the gateway.
@@ -46,12 +74,21 @@ func (s *Store) Current() Snapshot {
 func (s *Store) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	sni := strings.TrimSpace(strings.ToLower(hello.ServerName))
 	snap := s.Current()
-	if sni == "" && len(snap.Entries) == 1 {
-		c := snap.Entries[0].Cert
-		return &c, nil
+	if sni == "" {
+		var only *tls.Certificate
+		count := 0
+		for i := range snap.Entries {
+			if len(snap.Entries[i].Cert.Certificate) != 0 {
+				only = &snap.Entries[i].Cert
+				count++
+			}
+		}
+		if count == 1 {
+			return only, nil
+		}
 	}
 	for _, e := range snap.Entries {
-		if routing.HostMatch(e.HostPattern, sni) {
+		if len(e.Cert.Certificate) != 0 && routing.HostMatch(e.HostPattern, sni) {
 			c := e.Cert
 			return &c, nil
 		}
@@ -59,21 +96,16 @@ func (s *Store) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, er
 	return nil, fmt.Errorf("no tls certificate for server name %q", sni)
 }
 
-// LoadSnapshot reads sites that have TLS enabled and non-empty PEM material.
+// LoadSnapshot reads TLS certificates and all site HTTP/3 enable flags.
 func LoadSnapshot(ctx context.Context, db *sql.DB) (Snapshot, error) {
 	var out Snapshot
 	rows, err := db.QueryContext(ctx, `
-SELECT s.host_pattern,
+SELECT s.host_pattern, s.enabled, s.tls_enabled,
   COALESCE(NULLIF(trim(c.cert_pem), ''), COALESCE(s.tls_cert_pem, '')),
-  COALESCE(NULLIF(trim(c.key_pem), ''), COALESCE(s.tls_key_pem, ''))
+  COALESCE(NULLIF(trim(c.key_pem), ''), COALESCE(s.tls_key_pem, '')),
+  s.http3_enabled, s.http3_advertise, s.http3_max_age
 FROM sites s
 LEFT JOIN certificates c ON c.id = s.certificate_id
-WHERE s.enabled = TRUE
-  AND s.tls_enabled = TRUE
-  AND (
-    (length(trim(COALESCE(c.cert_pem, ''))) > 0 AND length(trim(COALESCE(c.key_pem, ''))) > 0)
-    OR (length(trim(COALESCE(s.tls_cert_pem, ''))) > 0 AND length(trim(COALESCE(s.tls_key_pem, ''))) > 0)
-  )
 ORDER BY s.priority ASC, s.created_at ASC`)
 	if err != nil {
 		return out, fmt.Errorf("tls sites query: %w", err)
@@ -81,14 +113,23 @@ ORDER BY s.priority ASC, s.created_at ASC`)
 	defer rows.Close()
 	for rows.Next() {
 		var pat, certPEM, keyPEM string
-		if err := rows.Scan(&pat, &certPEM, &keyPEM); err != nil {
+		var enabled, tlsEnabled bool
+		var entry Entry
+		if err := rows.Scan(&pat, &enabled, &tlsEnabled, &certPEM, &keyPEM, &entry.HTTP3Enabled, &entry.HTTP3Advertise, &entry.HTTP3MaxAge); err != nil {
 			return out, err
+		}
+		entry.HostPattern = strings.TrimSpace(pat)
+		if !enabled || !tlsEnabled || strings.TrimSpace(certPEM) == "" || strings.TrimSpace(keyPEM) == "" {
+			entry.HTTP3Enabled, entry.HTTP3Advertise = false, false
+			out.Entries = append(out.Entries, entry)
+			continue
 		}
 		cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
 		if err != nil {
 			return out, fmt.Errorf("tls X509KeyPair for pattern %q: %w", pat, err)
 		}
-		out.Entries = append(out.Entries, Entry{HostPattern: strings.TrimSpace(pat), Cert: cert})
+		entry.Cert = cert
+		out.Entries = append(out.Entries, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return out, err
