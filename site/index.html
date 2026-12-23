@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="FESS — открытый WAF и reverse proxy. Политики защиты, HTTP/3, TLS/ACME, XDP и журналы в одном приложении.">
+  <meta name="description" content="FESS — открытый межсетевой экран для веб-приложений (WAF) и обратный прокси. Настраивайте правила защиты, HTTP/3, TLS и XDP в веб-панели. Пакеты и инструкция для Linux.">
   <meta name="theme-color" content="#f3f1eb">
-  <title>FESS — защита веб-приложений под вашим контролем</title>
+  <title>FESS — WAF и обратный прокси с поддержкой HTTP/3 и XDP</title>
   <link rel="stylesheet" href="assets/site.css">
   <script type="module" src="assets/site.js"></script>
 </head>
@@ -17,22 +17,36 @@
   <main>
     <section class="hero container">
       <div class="eyebrow"><span class="signal" aria-hidden="true"></span>ОТКРЫТЫЙ WAF · APACHE 2.0</div>
-      <h1>Ваши приложения.<br>Ваши правила.<br><span>Ваша защита.</span></h1>
-      <div class="hero-bottom"><p>WAF и reverse proxy с веб-панелью.<br>От сетевого пакета до правила приложения —<br class="desktop"> всё на вашем сервере.</p><div class="actions"><a class="button primary" href="#install">Установить FESS <span aria-hidden="true">↗</span></a><a class="text-link" href="https://github.com/rkislov/fess/releases/latest">Скачать релиз →</a></div></div>
-      <div class="facts"><span>Один Go-бинарник</span><span>SQLite / PostgreSQL</span><span>Linux · разные архитектуры</span><span>HTTP/1.1 · HTTP/2 · HTTP/3</span></div>
+      <h1>Защита сайтов<br><span>на вашем сервере.</span></h1>
+      <div class="hero-bottom">
+        <p>FESS проверяет HTTP-запросы и передаёт их приложениям.<br class="desktop">
+          В одной панели вы управляете правилами WAF, сертификатами<br class="desktop">
+          и балансировкой нагрузки для каждого сайта.</p>
+        <div class="actions">
+          <a class="button primary" href="#install">Установить FESS <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="https://github.com/rkislov/fess/releases/tag/v2.2.15">Скачать FESS 2.2.15 →</a>
+        </div>
+      </div>
+      <div class="facts"><span>WAF и обратный прокси</span><span>SQLite / PostgreSQL</span><span>DEB · RPM · tar.gz</span><span>HTTP/1.1 · HTTP/2 · HTTP/3</span></div>
     </section>
     <section id="features" class="features container">
       <div class="section-heading"><span class="eyebrow">01 / ВОЗМОЖНОСТИ</span><h2>Защита на каждом уровне.</h2></div>
       <div class="flow" aria-label="Путь запроса: клиент, XDP, WAF, приложение"><span>Клиент</span><b aria-hidden="true">→</b><span>XDP <small>опционально</small></span><b aria-hidden="true">→</b><span class="flow-waf">FESS WAF</span><b aria-hidden="true">→</b><span>Приложение</span></div>
       <div class="feature-grid">
-        <article><span class="index">/ 01</span><h3>Правила приложений</h3><p>Политики и конструктор правил, профили приложений, режим наблюдения и публикация изменений без перезапуска.</p><a href="https://github.com/rkislov/fess/blob/main/docs/waf-feed.md">Работа с политиками ↗</a></article>
-        <article><span class="index">/ 02</span><h3>Сеть и нагрузка</h3><p>XDP для выбранных TCP/UDP-портов: бюджеты пакетов и байтов, защита от Ping Flood, временные блокировки и история событий.</p><a href="https://github.com/rkislov/fess/blob/main/docs/xdp.md">Возможности XDP ↗</a></article>
-        <article><span class="index">/ 03</span><h3>Современный шлюз</h3><p>TLS и ACME, HTTP/3 с включением по доменам, потоковые ответы и несколько upstream с выбором балансировки.</p><a href="https://github.com/rkislov/fess/blob/main/docs/http3.md">Включение HTTP/3 ↗</a></article>
-        <article><span class="index">/ 04</span><h3>События в одном месте</h3><p>Журналы WAF и доступа, метрики, проверки файлов через ClamAV, индикаторы угроз, защита от ботов и экспорт SIEM.</p><a href="https://github.com/rkislov/fess/blob/main/docs/admin-guide.md">Руководство администратора ↗</a></article>
+        <article><span class="index">/ 01</span><h3>Политики WAF</h3><p>Выберите готовый профиль приложения или соберите свои правила. Сначала посмотрите совпадения в журнале, затем включите блокировку.</p><a href="https://github.com/rkislov/fess/blob/main/docs/waf-feed.md">Профили приложений ↗</a></article>
+        <article><span class="index">/ 02</span><h3>Защита XDP</h3><p>Задайте лимиты трафика для портов TCP и UDP. Проверьте их в режиме наблюдения и посмотрите причины блокировок за час, сутки или неделю.</p><a href="https://github.com/rkislov/fess/blob/main/docs/xdp.md">Настройка XDP ↗</a></article>
+        <article><span class="index">/ 03</span><h3>HTTP/3 по доменам</h3><p>Включите QUIC для нужного сайта и проверьте UDP/443 перед объявлением Alt-Svc. HTTP/3, HTTP/2 и HTTP/1.1 используют одни правила WAF и общие лимиты запросов.</p><a href="https://github.com/rkislov/fess/blob/main/docs/http3.md">Включение HTTP/3 ↗</a></article>
+        <article><span class="index">/ 04</span><h3>Панель и журналы</h3><p>Следите за трафиком и событиями WAF, настраивайте оповещения и экспорт в SIEM. Стили и скрипты панели заранее сжаты с помощью Brotli и gzip.</p><a href="https://github.com/rkislov/fess/blob/main/docs/admin-guide.md">Руководство администратора ↗</a></article>
       </div>
     </section>
     <section id="install" class="install">
-      <div class="container install-grid"><div><span class="eyebrow">02 / НАЧАЛО РАБОТЫ</span><h2>Одна команда.<br>Установка и обновление.</h2><p>Установщик определит архитектуру, выберет DEB, RPM или переносимую сборку и проверит контрольную сумму.</p><p class="muted">Нужны Python 3.8+ и curl. Для XDP — Linux 5.15+ с поддержкой BPF. Особенности дистрибутивов описаны в инструкции.</p></div>
+      <div class="container install-grid"><div>
+        <span class="eyebrow">02 / НАЧАЛО РАБОТЫ</span>
+        <h2>Установка и обновление<br>на Linux</h2>
+        <p>Одна команда установит последнюю версию. Установщик определит архитектуру, подберёт пакеты <code>fess</code> и <code>fess-xdp</code> и проверит их контрольные суммы.</p>
+        <p><a href="https://github.com/rkislov/fess/releases/tag/v2.2.15"><strong>FESS 2.2.15 ↗</strong></a> собран из того же кода, что и 2.2.14. Если у вас уже установлена версия 2.2.14, обновление необязательно.</p>
+        <p class="muted">Нужны Python 3.8+ и curl. Для XDP требуется Linux 5.15+ с поддержкой BPF. Установку пакетов проверили на Ubuntu 24.04 и 26.04 для amd64 и arm64.</p>
+      </div>
         <div class="terminal"><div class="terminal-bar"><span>LINUX / TERMINAL</span><button id="copy-install" type="button">Копировать</button></div><pre><code id="install-command">curl --retry 3 -fsSLo install-linux.py https://raw.githubusercontent.com/rkislov/fess/main/scripts/install-linux.py &amp;&amp; python3 install-linux.py</code></pre><p id="copy-status" role="status" aria-live="polite"></p><div class="terminal-note">После установки задайте пароль администратора и запустите службу. Перед обновлением сохраните резервную копию.</div><a href="https://github.com/rkislov/fess#установка-на-linux">Полная инструкция по установке ↗</a></div>
       </div>
     </section>
