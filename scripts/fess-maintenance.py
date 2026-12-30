@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Online SQLite snapshots and verified, SIEM-aware log rotation for FESS."""
 import argparse
+import base64
 import datetime as dt
 import fcntl
 import gzip
@@ -158,10 +159,25 @@ def watermark(db, table):
     return newest
 
 
+def decode_text(raw):
+    # Go paths may contain arbitrary decoded octets. SQLite TEXT does not
+    # guarantee UTF-8. Preserve invalid bytes as distinct from SQLite BLOBs.
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"sqlite_type": "text", "base64": base64.b64encode(raw).decode("ascii")}
+
+
+def encode_binary(value):
+    if isinstance(value, bytes):
+        return {"sqlite_type": "blob", "base64": base64.b64encode(value).decode("ascii")}
+    raise TypeError("Unsupported SQLite value")
+
+
 def archive(folder, table, columns, rows):
     # Keep column names in the file, including any fields added in later versions.
     content = b"".join((json.dumps(dict(zip(columns, row)), separators=(",", ":"),
-                                   ensure_ascii=False) + "\n").encode() for row in rows)
+                                   ensure_ascii=False, default=encode_binary) + "\n").encode() for row in rows)
     tag = hashlib.sha256(content).hexdigest()
     target = folder / f"{table}-{rows[0][0]}-{rows[-1][0]}-{tag}.jsonl.gz"
     if target.exists():
@@ -184,6 +200,7 @@ def archive(folder, table, columns, rows):
 
 
 def rotate(db, folder, table, cutoff, limit):
+    db.text_factory = decode_text
     ceiling = watermark(db, table)
     last = total = 0
     for _ in range(limit):

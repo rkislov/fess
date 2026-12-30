@@ -1,3 +1,4 @@
+import base64
 import gzip
 import importlib.util
 import json
@@ -103,6 +104,22 @@ class Maintenance(unittest.TestCase):
         with self.assertRaises(OSError):
             run()
         self.assertEqual(self.count(), 3)
+
+    def test_lossless_invalid_text_and_blob(self):
+        path = bytes([47, 255, 0, 192, 175])
+        self.db.execute("UPDATE proxy_access_logs SET path=CAST(? AS TEXT), user_agent=?, "
+                        "host='пример',client_ip=NULL WHERE id=1", (path, path))
+        self.db.commit()
+        self.assertEqual(m.rotate(self.db, self.out, "proxy_access_logs", "2021-01-01", 1), 1)
+        log, = self.out.glob("*.gz")
+        with gzip.open(log, "rt", encoding="utf-8") as f:
+            row = json.loads(f.read())
+        for col, kind in (("path", "text"), ("user_agent", "blob")):
+            self.assertEqual(row[col]["sqlite_type"], kind)
+            self.assertEqual(base64.b64decode(row[col]["base64"], validate=True), path)
+        self.assertEqual(row["host"], "пример")
+        self.assertIsNone(row["client_ip"])
+        self.assertEqual(self.count(), 2)
 
     def test_lock_byte_page(self):
         for size in (512, 4096, 65536):
