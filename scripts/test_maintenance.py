@@ -104,6 +104,21 @@ class Maintenance(unittest.TestCase):
             run()
         self.assertEqual(self.count(), 3)
 
+    def test_streamed_wal(self):
+        # The main file alone is stale until checkpoint. A restored snapshot
+        # must include commits still in WAL and exclude uncommitted changes.
+        other = sqlite3.connect(self.root / "fess.db")
+        self.addCleanup(other.close)
+        other.execute("INSERT INTO proxy_access_logs(path) VALUES ('/pending')")
+        snap = m.snapshot(self.db, self.out, stream=True)
+        raw = self.root / "stream.db"
+        raw.write_bytes(subprocess.check_output(["zstd", "-qdc", snap]))
+        restored = sqlite3.connect(raw)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.execute("PRAGMA quick_check").fetchall(), [("ok",)])
+        self.assertEqual(restored.execute("SELECT COUNT(*) FROM proxy_access_logs").fetchone()[0], 3)
+        self.assertEqual(restored.execute("SELECT action FROM waf_logs").fetchone(), ("block",))
+
     def test_snapshot_failure(self):
         real_digest = m.digest
         with patch.object(m, "digest", side_effect=lambda f: real_digest(f) if isinstance(f.name, int) else b"changed"):

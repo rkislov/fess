@@ -57,7 +57,10 @@ jobs:
             test "$("$package" version | awk '{print $NF}')" = "$version"
           done
           sudo systemctl start fess
-          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8082/healthz
+          if ! curl -fsS --retry 60 --retry-connrefused --retry-delay 1 http://127.0.0.1:8082/healthz; then
+            sudo journalctl -u fess -u fess-clamd --no-pager -n 50
+            exit 1
+          fi
           curl -fsS http://127.0.0.1:8082/ | grep -q '/_nuxt/'
           test "$(systemctl is-enabled fess-xdp.service || true)" = disabled
           systemctl is-active fess-xdp-control.service

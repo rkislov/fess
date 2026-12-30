@@ -52,37 +52,78 @@ def digest(stream):
     return h.digest()
 
 
-def snapshot(db, folder):
+def backup_file(db, work, packed):
+    raw = work / "snapshot.db"
+    deadline = time.monotonic() + 900
+
+    def progress(status, remaining, total):
+        if time.monotonic() > deadline:
+            raise TimeoutError("SQLite snapshot timed out")
+
+    copy = sqlite3.connect(raw)
+    try:
+        # Keep a consistent read transaction while the gateway writes to WAL.
+        db.execute("BEGIN")
+        try:
+            db.backup(copy, pages=4096, progress=progress)
+        finally:
+            db.rollback()
+        if copy.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise RuntimeError("SQLite snapshot failed quick_check")
+    finally:
+        copy.close()
+    require_space(work, raw.stat().st_size // 4)
+    subprocess.run(["zstd", "-q", "-1", "-T1", "--check", "-o", packed, raw], check=True)
+    with raw.open("rb") as f:
+        return digest(f)
+
+
+def backup_stream(db, packed):
+    # sqlite_dbpage uses SQLite's pager, including committed pages in WAL.
+    # A single read transaction covers validation, page count and all data.
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    sql = """PRAGMA query_only=ON;
+             BEGIN;
+             PRAGMA quick_check;
+             SELECT page_size,page_count FROM pragma_page_size(),pragma_page_count();
+             SELECT pgno,hex(data) FROM sqlite_dbpage WHERE schema='main' ORDER BY pgno;
+             COMMIT;"""
+    cmd = ["sqlite3", "-batch", "-bail", "-readonly", "-init", "/dev/null",
+           "-list", "-noheader", "-separator", "|", path, sql]
+    h = hashlib.sha256()
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as pages, pages.stdout:
+        if pages.stdout.readline() != b"ok\n":
+            raise RuntimeError("SQLite quick_check failed")
+        size, count = map(int, pages.stdout.readline().split(b"|"))
+        if size < 512 or size > 65536 or count < 1:
+            raise RuntimeError("Invalid SQLite page metadata")
+        with subprocess.Popen(["zstd", "-q", "-1", "-T1", "--check", "-o", packed],
+                              stdin=subprocess.PIPE) as encoder:
+            with encoder.stdin:
+                for i in range(1, count + 1):
+                    number, _, data = pages.stdout.readline().partition(b"|")
+                    block = bytes.fromhex(data.decode("ascii"))
+                    if int(number) != i or len(block) != size:
+                        raise RuntimeError("Truncated or out-of-order SQLite page")
+                    if i % 1024 == 0:
+                        require_space(packed.parent)
+                    h.update(block)
+                    encoder.stdin.write(block)
+            if encoder.wait():
+                raise RuntimeError("Snapshot compression failed")
+        if pages.stdout.read(1) or pages.wait():
+            raise RuntimeError("Incomplete SQLite snapshot")
+    return h.digest()
+
+
+def snapshot(db, folder, stream=False):
     size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
-    require_space(folder, size + size // 4)
+    require_space(folder, size // 4 if stream else size + size // 4)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     target = folder / ("fess-" + stamp + ".db.zst")
     with tempfile.TemporaryDirectory(dir=folder) as work:
-        raw = Path(work) / "snapshot.db"
         packed = Path(work) / "snapshot.zst"
-        deadline = time.monotonic() + 900
-
-        def progress(status, remaining, total):
-            if time.monotonic() > deadline:
-                raise TimeoutError("SQLite snapshot timed out")
-
-        copy = sqlite3.connect(raw)
-        try:
-            # Pin a single WAL snapshot. Without a read transaction each
-            # concurrent gateway commit can restart a long incremental backup.
-            db.execute("BEGIN")
-            try:
-                db.backup(copy, pages=4096, progress=progress)
-            finally:
-                db.rollback()
-            if copy.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                raise RuntimeError("SQLite snapshot failed quick_check")
-        finally:
-            copy.close()
-        require_space(folder, size // 4)
-        subprocess.run(["zstd", "-q", "-1", "-T1", "--check", "-o", packed, raw], check=True)
-        with raw.open("rb") as f:
-            expected = digest(f)
+        expected = backup_stream(db, packed) if stream else backup_file(db, Path(work), packed)
         with subprocess.Popen(["zstd", "-qdc", packed], stdout=subprocess.PIPE) as dec:
             with dec.stdout:
                 actual = digest(dec.stdout)
@@ -187,6 +228,9 @@ def main():
     data = Path(os.getenv("FESS_DATA_DIR", "/var/lib/fess"))
     dbfile = Path(os.getenv("FESS_DATABASE_URL") or os.getenv("POSTGRES_DSN") or data / "fess.db")
     folder = Path(os.getenv("FESS_MAINTENANCE_DIR", "/var/lib/fess-maintenance"))
+    method = os.getenv("FESS_SNAPSHOT_MODE", "file")
+    if method not in ("file", "stream"):
+        parser.error("FESS_SNAPSHOT_MODE must be file or stream")
     days = int(os.getenv("FESS_LOG_DAYS", "30"))
     keep = int(os.getenv("FESS_SNAPSHOT_KEEP", "3"))
     archive_days = int(os.getenv("FESS_ARCHIVE_DAYS", "0"))
@@ -215,7 +259,7 @@ def main():
                                   (watermark(db, table), cutoff)).fetchone()[0]
                 print(table, "eligible rows", rows)
             return
-        snapshot(db, folder)
+        snapshot(db, folder, method == "stream")
         if not args.backup_only:
             for table in STREAMS:
                 rotate(db, folder, table, cutoff, limit)
