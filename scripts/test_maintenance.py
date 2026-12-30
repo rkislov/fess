@@ -104,6 +104,15 @@ class Maintenance(unittest.TestCase):
             run()
         self.assertEqual(self.count(), 3)
 
+    def test_lock_byte_page(self):
+        for size in (512, 4096, 65536):
+            index = (1 << 30) // size + 1
+            empty = f"{index}|\n".encode()
+            self.assertEqual(m.decode_page(empty, index, size), bytes(size))
+            for line in (b"1|\n", b"1|FFFF\n", empty):
+                with self.assertRaises(RuntimeError):
+                    m.decode_page(line, 1, size)
+
     def test_streamed_wal(self):
         # The main file alone is stale until checkpoint. A restored snapshot
         # must include commits still in WAL and exclude uncommitted changes.

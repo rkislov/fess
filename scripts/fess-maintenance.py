@@ -78,6 +78,21 @@ def backup_file(db, work, packed):
         return digest(f)
 
 
+def decode_page(line, index, size):
+    number, _, data = line.partition(b"|")
+    if int(number) != index:
+        raise RuntimeError("Out-of-order SQLite page")
+    # SQLite's unused lock-byte page at offset 1 GiB may be NULL in
+    # sqlite_dbpage. Preserve its space so later page numbers stay intact.
+    # https://sqlite.org/fileformat2.html#the_lock_byte_page
+    if data == b"\n" and (index - 1) * size == 1 << 30:
+        return bytes(size)
+    block = bytes.fromhex(data.decode("ascii"))
+    if len(block) != size:
+        raise RuntimeError("Truncated SQLite page")
+    return block
+
+
 def backup_stream(db, packed):
     # sqlite_dbpage uses SQLite's pager, including committed pages in WAL.
     # A single read transaction covers validation, page count and all data.
@@ -101,10 +116,7 @@ def backup_stream(db, packed):
                               stdin=subprocess.PIPE) as encoder:
             with encoder.stdin:
                 for i in range(1, count + 1):
-                    number, _, data = pages.stdout.readline().partition(b"|")
-                    block = bytes.fromhex(data.decode("ascii"))
-                    if int(number) != i or len(block) != size:
-                        raise RuntimeError("Truncated or out-of-order SQLite page")
+                    block = decode_page(pages.stdout.readline(), i, size)
                     if i % 1024 == 0:
                         require_space(packed.parent)
                     h.update(block)
