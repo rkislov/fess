@@ -143,6 +143,10 @@ func backendByIDHandler(w http.ResponseWriter, r *http.Request, db *sql.DB, stat
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid backend id"})
 		return
 	}
+	if len(parts) == 2 && parts[1] == "switch" {
+		switchBackend(w, r, db, state, id)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "paths" {
 		backendPathsCollectionHandler(w, r, db, state, id)
 		return
@@ -718,4 +722,44 @@ func normalizeBackendPathPrefix(p string) (string, error) {
 func validBaseURL(s string) bool {
 	u, err := url.Parse(strings.TrimSpace(s))
 	return err == nil && u != nil && u.Scheme != "" && u.Host != ""
+}
+
+// switchBackend changes only the address. A readiness probe runs on the
+// deployment host, so the API never needs to fetch an operator-supplied URL.
+func switchBackend(w http.ResponseWriter, r *http.Request, db *sql.DB, state *runtimebus.Client, id string) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var p struct {
+		Expected  string `json:"expected_base_url"`
+		Candidate string `json:"base_url"`
+	}
+	valid := func(raw string) bool {
+		u, e := url.Parse(raw)
+		return e == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && (u.Path == "" || u.Path == "/") && u.User == nil && u.Fragment == "" && u.RawQuery == ""
+	}
+	if json.NewDecoder(r.Body).Decode(&p) != nil || !valid(p.Expected) || !valid(p.Candidate) || p.Expected == p.Candidate {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "two distinct HTTP(S) base URLs required"})
+		return
+	}
+	res, err := db.ExecContext(r.Context(), `UPDATE backends SET base_url=$2,updated_at=NOW() WHERE id=$1::uuid AND base_url=$3 AND enabled=TRUE`, id, p.Candidate, p.Expected)
+	if err == nil {
+		var n int64
+		n, err = res.RowsAffected()
+		if err == nil && n != 1 {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "enabled backend with expected address not found"})
+			return
+		}
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeAuditLog(r.Context(), db, "system", "update", "backend", id, map[string]string{"base_url": p.Expected}, map[string]string{"base_url": p.Candidate})
+	if err := publishRoutingUpdate(r.Context(), state); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "address saved, routing reload notification failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"updated": true})
 }

@@ -34,22 +34,43 @@ func (e *Evaluator) Evaluate(r *http.Request, snapshot policy.Snapshot, sitePoli
 // EvaluateBody evaluates an already buffered request without reading or replacing r.Body.
 func (e *Evaluator) EvaluateBody(r *http.Request, snapshot policy.Snapshot, sitePolicyID, clientHost string, body []byte) Decision {
 	path := r.URL.Path
-	query := r.URL.Query()
+	var query map[string][]string
+	var ip netip.Addr
+	var parsed, valid bool
 
-	uri := r.URL.RequestURI()
+	var uri string
+	var exceptionHost string
+	var hostReady bool
 
-	for _, p := range snapshot.Policies {
+	for pi := range snapshot.Policies {
+		p := &snapshot.Policies[pi]
 		if sitePolicyID != "" && p.ID != sitePolicyID {
 			continue
 		}
-		for _, rule := range p.Rules {
+		var candidates uint64
+		indexed := false
+		for i := range p.Rules {
+			rule := &p.Rules[i]
+			if rule.BodyMask != 0 {
+				if !indexed {
+					candidates = p.BodyCandidates(body)
+					indexed = true
+				}
+				if candidates&rule.BodyMask == 0 {
+					continue
+				}
+			}
 			excluded := false
 			for _, x := range rule.Exceptions {
-				host := r.Host
-				if h, _, err := net.SplitHostPort(host); err == nil {
-					host = h
+				if !hostReady {
+					exceptionHost = r.Host
+					if h, _, err := net.SplitHostPort(exceptionHost); err == nil {
+						exceptionHost = h
+					}
+					exceptionHost = strings.TrimSuffix(exceptionHost, ".")
+					hostReady = true
 				}
-				if strings.EqualFold(strings.TrimSuffix(host, "."), strings.TrimSuffix(x.Host, ".")) && r.URL.Path == x.Path && r.Method == x.Method {
+				if strings.EqualFold(exceptionHost, strings.TrimSuffix(x.Host, ".")) && r.URL.Path == x.Path && r.Method == x.Method {
 					excluded = true
 					break
 				}
@@ -61,11 +82,11 @@ func (e *Evaluator) EvaluateBody(r *http.Request, snapshot policy.Snapshot, site
 				continue
 			}
 
-			if !clientIPMatchesRule(rule, clientHost) {
-				continue
-			}
 			if rule.Method != "" && !strings.EqualFold(rule.Method, r.Method) {
 				continue
+			}
+			if rule.RequestURIContains != "" && uri == "" {
+				uri = r.URL.RequestURI()
 			}
 			if rule.RequestURIContains != "" && !strings.Contains(uri, rule.RequestURIContains) {
 				continue
@@ -82,13 +103,25 @@ func (e *Evaluator) EvaluateBody(r *http.Request, snapshot policy.Snapshot, site
 			if rule.PathRegex != nil && !rule.PathRegex.MatchString(path) {
 				continue
 			}
+			if len(rule.ClientIPIn) > 0 || len(rule.ClientIPNotIn) > 0 {
+				if !parsed {
+					ip, valid = parseEffectiveClient(clientHost)
+					parsed = true
+				}
+				if !valid || !clientIPMatchesRule(rule, ip) {
+					continue
+				}
+			}
 			if rule.BodyContains != "" && !bytes.Contains(body, []byte(rule.BodyContains)) {
 				continue
 			}
-			if !matchQuery(rule.QueryEquals, query) {
+			if len(rule.QueryEquals) != 0 && query == nil {
+				query = r.URL.Query()
+			}
+			if len(rule.QueryEquals) != 0 && !matchQuery(rule.QueryEquals, query) {
 				continue
 			}
-			if !matchHeaders(rule.HeaderContain, r.Header) {
+			if len(rule.HeaderContain) != 0 && !matchHeaders(rule.HeaderContain, r.Header) {
 				continue
 			}
 			return Decision{
@@ -161,12 +194,7 @@ func prefixListContains(list []netip.Prefix, addr netip.Addr) bool {
 	return false
 }
 
-func clientIPMatchesRule(rule policy.CompiledRule, clientHost string) bool {
-	hasConstraint := len(rule.ClientIPIn) > 0 || len(rule.ClientIPNotIn) > 0
-	addr, ok := parseEffectiveClient(clientHost)
-	if hasConstraint && !ok {
-		return false
-	}
+func clientIPMatchesRule(rule *policy.CompiledRule, addr netip.Addr) bool {
 	if len(rule.ClientIPIn) > 0 {
 		if !prefixListContains(rule.ClientIPIn, addr) {
 			return false

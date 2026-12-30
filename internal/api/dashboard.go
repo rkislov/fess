@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"fence/pkg/countrycentroid"
@@ -52,6 +54,7 @@ type rpsPoint struct {
 }
 
 type rpsOutcomeSeries struct {
+	total   int64
 	Outcome string     `json:"outcome"`
 	Points  []rpsPoint `json:"points"`
 }
@@ -117,37 +120,7 @@ func pointsFromCounts(counts map[int64]int64, start, end time.Time, stride time.
 	return out
 }
 
-func queryRPSSeries(ctx context.Context, db *sql.DB, since time.Time, hours int) ([]rpsPoint, float64, string, error) {
-	stride, intervalSQL := rpsStrideForHours(hours)
-	rows, err := db.QueryContext(ctx, `
-SELECT date_bin($2::interval, created_at, TIMESTAMPTZ '2000-01-01') AS b, COUNT(*)::bigint AS c
-FROM proxy_access_logs
-WHERE created_at >= $1
-GROUP BY b
-ORDER BY b`, since, intervalSQL)
-	if err != nil {
-		return nil, 0, "", err
-	}
-	defer rows.Close()
-
-	counts := make(map[int64]int64)
-	for rows.Next() {
-		var b time.Time
-		var c int64
-		if err := rows.Scan(&b, &c); err != nil {
-			return nil, 0, "", err
-		}
-		b = alignBinDown(b.UTC(), stride)
-		counts[b.Unix()] = c
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, "", err
-	}
-	start, end, sec := rpsBucketRange(since, stride)
-	return pointsFromCounts(counts, start, end, stride, sec), sec, intervalSQL, nil
-}
-
-func queryRPSByOutcome(ctx context.Context, db *sql.DB, since time.Time, hours int) ([]rpsOutcomeSeries, float64, string, error) {
+func queryRPSByOutcome(ctx context.Context, db *sql.DB, since time.Time, hours int) ([]rpsOutcomeSeries, []rpsPoint, float64, string, error) {
 	stride, intervalSQL := rpsStrideForHours(hours)
 	rows, err := db.QueryContext(ctx, `
 SELECT date_bin($2::interval, created_at, TIMESTAMPTZ '2000-01-01') AS b, outcome, COUNT(*)::bigint AS c
@@ -156,36 +129,44 @@ WHERE created_at >= $1
 GROUP BY b, outcome
 ORDER BY b, outcome`, since, intervalSQL)
 	if err != nil {
-		return nil, 0, "", err
+		return nil, nil, 0, "", err
 	}
 	defer rows.Close()
 
+	totals := make(map[int64]int64)
 	perOutcome := make(map[string]map[int64]int64)
 	for rows.Next() {
 		var b time.Time
 		var outcome string
 		var c int64
 		if err := rows.Scan(&b, &outcome, &c); err != nil {
-			return nil, 0, "", err
+			return nil, nil, 0, "", err
 		}
 		b = alignBinDown(b.UTC(), stride)
 		if perOutcome[outcome] == nil {
 			perOutcome[outcome] = make(map[int64]int64)
 		}
 		perOutcome[outcome][b.Unix()] = c
+		totals[b.Unix()] += c
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, "", err
+		return nil, nil, 0, "", err
 	}
 	start, end, sec := rpsBucketRange(since, stride)
 	var out []rpsOutcomeSeries
 	for outcome, counts := range perOutcome {
+		var total int64
+		for _, n := range counts {
+			total += n
+		}
 		out = append(out, rpsOutcomeSeries{
+			total:   total,
 			Outcome: outcome,
 			Points:  pointsFromCounts(counts, start, end, stride, sec),
 		})
 	}
-	return out, sec, intervalSQL, nil
+	sort.Slice(out, func(i, j int) bool { return out[i].Outcome < out[j].Outcome })
+	return out, pointsFromCounts(totals, start, end, stride, sec), sec, intervalSQL, nil
 }
 
 func queryWAFHitsSeries(ctx context.Context, db *sql.DB, since time.Time, hours int) ([]rpsPoint, float64, string, error) {
@@ -231,67 +212,64 @@ func dashboardSummaryHandler(w http.ResponseWriter, r *http.Request, db *sql.DB)
 	}
 	since := time.Now().UTC().Add(-time.Duration(hours) * time.Hour)
 
-	ctx := r.Context()
-
-	byHost, err := queryHostCounts(ctx, db, since)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	var byHost []hostRow
+	var byMethod, byProtocol, byUserAgent []countRow
+	var byCountry []countryPoint
+	var topWAFActions []wafActionRow
+	var topWAFRules []wafRuleRow
+	var rpsByOutcome []rpsOutcomeSeries
+	var rpsSeries, wafHitsSeries []rpsPoint
+	var bucketSec float64
+	var bucketLabel string
+	var malwareScans malwareScanStats
+	// Independent reads. Keep headroom for the writer and other requests.
+	jobs := []func() error{
+		func() (err error) {
+			rpsByOutcome, rpsSeries, bucketSec, bucketLabel, err = queryRPSByOutcome(ctx, db, since, hours)
+			return
+		},
+		func() (err error) { wafHitsSeries, _, _, err = queryWAFHitsSeries(ctx, db, since, hours); return },
+		func() (err error) { topWAFRules, err = queryWAFRules(ctx, db, since); return },
+		func() (err error) { topWAFActions, err = queryWAFActions(ctx, db, since); return },
+		func() (err error) { byHost, err = queryHostCounts(ctx, db, since); return },
+		func() (err error) { byUserAgent, err = querySimpleCounts(ctx, db, since, "user_agent"); return },
+		func() (err error) { byProtocol, err = querySimpleCounts(ctx, db, since, "protocol"); return },
+		func() (err error) { byMethod, err = querySimpleCounts(ctx, db, since, "method"); return },
+		func() (err error) { byCountry, err = queryCountryCounts(ctx, db, since); return },
+		func() (err error) { malwareScans, err = queryMalwareScanStats(ctx, db, since); return },
+	}
+	queue := make(chan func() error, len(jobs))
+	for _, job := range jobs {
+		queue <- job
+	}
+	close(queue)
+	var workers sync.WaitGroup
+	var first sync.Once
+	var failure error
+	for range 3 {
+		workers.Go(func() {
+			for job := range queue {
+				if err := job(); err != nil {
+					first.Do(func() { failure = err; cancel() })
+					return
+				}
+			}
+		})
+	}
+	workers.Wait()
+	if failure != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": failure.Error()})
 		return
 	}
-	byMethod, err := querySimpleCounts(ctx, db, since, "method")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+	byOutcome := make([]countRow, 0, len(rpsByOutcome))
+	for _, group := range rpsByOutcome {
+		byOutcome = append(byOutcome, countRow{Key: group.Outcome, Count: group.total})
 	}
-	byProtocol, err := querySimpleCounts(ctx, db, since, "protocol")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	byOutcome, err := querySimpleCounts(ctx, db, since, "outcome")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	byCountry, err := queryCountryCounts(ctx, db, since)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	byUserAgent, err := querySimpleCounts(ctx, db, since, "user_agent")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	topWAFActions, err := queryWAFActions(ctx, db, since)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	topWAFRules, err := queryWAFRules(ctx, db, since)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	rpsSeries, bucketSec, bucketLabel, err := queryRPSSeries(ctx, db, since, hours)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	rpsByOutcome, _, _, err := queryRPSByOutcome(ctx, db, since, hours)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	wafHitsSeries, _, _, err := queryWAFHitsSeries(ctx, db, since, hours)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	malwareScans, err := queryMalwareScanStats(ctx, db, since)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+	sort.SliceStable(byOutcome, func(i, j int) bool { return byOutcome[i].Count > byOutcome[j].Count })
+	if len(byOutcome) > 20 {
+		byOutcome = byOutcome[:20]
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -357,8 +335,7 @@ func querySimpleCounts(ctx context.Context, db *sql.DB, since time.Time, column 
 		q = `SELECT method, COUNT(*)::bigint AS c FROM proxy_access_logs WHERE created_at >= $1 GROUP BY method ORDER BY c DESC LIMIT 20`
 	case "protocol":
 		q = `SELECT protocol, COUNT(*)::bigint AS c FROM proxy_access_logs WHERE created_at >= $1 GROUP BY protocol ORDER BY c DESC LIMIT 20`
-	case "outcome":
-		q = `SELECT outcome, COUNT(*)::bigint AS c FROM proxy_access_logs WHERE created_at >= $1 GROUP BY outcome ORDER BY c DESC LIMIT 20`
+
 	case "user_agent":
 		q = `SELECT user_agent, COUNT(*)::bigint AS c FROM proxy_access_logs WHERE created_at >= $1 AND user_agent <> '' GROUP BY user_agent ORDER BY c DESC LIMIT 20`
 	default:

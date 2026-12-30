@@ -191,26 +191,13 @@ func wafLogEventsListHandler(w http.ResponseWriter, r *http.Request, db *sql.DB)
 
 	since, useSince := parseOptionalHours(r.URL.Query().Get("hours"), 168, true)
 	qb := buildWafLogsQuery(r, 168)
-	where := qb.whereSQL()
-	args := qb.argsSlice()
-	ctx := r.Context()
-
-	var total int64
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM waf_logs `+where, args...).Scan(&total); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	page := beginLogPage(w, r, db, "waf_logs", `id, request_id, COALESCE(policy_id::text, ''), COALESCE(rule_id::text, ''),
+       action, source_ip, method, path, COALESCE(host,''), ai_analysis,
+       COALESCE(details, '{}'::jsonb), created_at`, qb, limit, offset)
+	if page == nil {
 		return
 	}
-
-	lim := len(args) + 1
-	off := len(args) + 2
-	listArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := db.QueryContext(ctx, `
-SELECT id, request_id, COALESCE(policy_id::text, ''), COALESCE(rule_id::text, ''),
-       action, source_ip, method, path, COALESCE(host,''), ai_analysis,
-       COALESCE(details, '{}'::jsonb), created_at
-FROM waf_logs `+where+fmt.Sprintf(`
-ORDER BY created_at DESC
-LIMIT $%d OFFSET $%d`, lim, off), listArgs...)
+	rows, err := db.QueryContext(r.Context(), page.query, page.args...)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -232,18 +219,27 @@ LIMIT $%d OFFSET $%d`, lim, off), listArgs...)
 		CreatedAt  time.Time       `json:"created_at"`
 	}
 	var out []row
+	var stamp string
 	for rows.Next() {
+		if len(out) == limit && page.more(out[len(out)-1].ID, out[len(out)-1].CreatedAt, stamp) {
+			break
+		}
 		var it row
-		if err := rows.Scan(&it.ID, &it.RequestID, &it.PolicyID, &it.RuleID, &it.Action, &it.SourceIP, &it.Method, &it.Path, &it.Host, &it.AIAnalysis, &it.Details, &it.CreatedAt); err != nil {
+		if err := rows.Scan(&it.ID, &it.RequestID, &it.PolicyID, &it.RuleID, &it.Action, &it.SourceIP, &it.Method, &it.Path, &it.Host, &it.AIAnalysis, &it.Details, &it.CreatedAt, &stamp); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 		out = append(out, it)
 	}
-	meta := map[string]any{"items": out, "total": total, "limit": limit, "offset": offset}
+	meta := page.meta
 	if useSince && since != nil {
 		meta["since"] = since.Format(time.RFC3339Nano)
 	}
+	if err := rows.Err(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	page.meta["items"] = out
 	writeJSON(w, http.StatusOK, meta)
 }
 

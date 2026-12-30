@@ -349,8 +349,7 @@ func botRateLimitKey(scope, clientIP, host, path string) string {
 func recordBotTiming(ctx context.Context, state *runtimebus.Client, clientIP string) time.Duration {
 	key := "fence:bot:ts:" + clientIP
 	now := time.Now().UnixMilli()
-	prev, err := state.GetSet(ctx, key, now).Int64()
-	_ = state.Expire(ctx, key, 2*time.Minute).Err()
+	prev, err := state.SwapTimestamp(ctx, key, now, 2*time.Minute)
 	if err != nil || prev <= 0 {
 		return -1
 	}

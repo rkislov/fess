@@ -189,7 +189,7 @@ func sqliteQuery(q string) string {
 		}
 		part := casts.ReplaceAllString(q[i:j], "")
 		part = placeholders.ReplaceAllString(part, "?${1}")
-		part = strings.NewReplacer("NOW()", "(strftime('%Y-%m-%d %H:%M:%f','now'))", "ILIKE", "LIKE", "json_agg(", "json_group_array(", "json_build_object(", "json_object(", "LEFT(", "substr(").Replace(part)
+		part = sqliteFunctions.Replace(part)
 		// LEFT has a different argument signature; see the explicit conversion below.
 		b.WriteString(part)
 		i = j
@@ -204,3 +204,5 @@ var leftExpr = regexp.MustCompile(`substr\((COALESCE\([^)]*\)),\s*(\d+)\)`)
 var _ driver.Rows = (*sqliteRows)(nil)
 
 var geoIPUpdate = regexp.MustCompile(`(?i)jsonb_set\(\s*config\s*,\s*'{geoip,mmdb_last_installed_at}'\s*,\s*to_jsonb\(\$([0-9]+)::text\)\s*,\s*true\s*\)`)
+
+var sqliteFunctions = strings.NewReplacer("NOW()", "(strftime('%Y-%m-%d %H:%M:%f','now'))", "ILIKE", "LIKE", "json_agg(", "json_group_array(", "json_build_object(", "json_object(", "LEFT(", "substr(")

@@ -67,6 +67,7 @@ type ResolvedSite struct {
 
 // MatchResult is the routing + policy scope for a request Host and path.
 type MatchResult struct {
+	SitePattern         string
 	PreservePath        bool
 	Backend             *url.URL
 	BackendName         string
@@ -108,6 +109,7 @@ func (s Snapshot) match(hostHeader, requestPath string, r *http.Request, clientI
 		}
 		if br := site.pickBackend(reqPath, r, clientIP); br != nil && br.Backend != nil {
 			return MatchResult{
+				SitePattern:         site.HostPattern,
 				Backend:             br.Backend,
 				PreservePath:        br.PreservePath,
 				BackendName:         br.BackendName,

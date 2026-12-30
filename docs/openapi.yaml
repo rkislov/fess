@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: FESS Control API
-  version: "2.1.0"
+  version: "2.3.0"
   description: |
     REST API of **policy-api** (default listen `:8082`). JWT Bearer for authenticated routes.
     Roles: `admin`, `operator` (read + write), `viewer` (GET only).
@@ -310,6 +310,8 @@ paths:
         - $ref: "#/components/parameters/Action"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Count"
       responses:
         "200":
           description: Paginated rows
@@ -320,9 +322,11 @@ paths:
       parameters:
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Count"
       responses:
         "200":
-          description: Paginated rows (`total`, `limit`, `offset`)
+          description: Paginated rows with optional next_cursor in cursor mode. Total is optional in cursor mode.
   /api/v1/malware-scan-logs:
     get:
       tags: [logs]
@@ -362,6 +366,8 @@ paths:
         - $ref: "#/components/parameters/Action"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Count"
       responses:
         "200":
           description: Events
@@ -605,6 +611,30 @@ paths:
       responses:
         "204":
           description: Deleted
+  /api/v1/backends/{id}/switch:
+    parameters:
+      - $ref: "#/components/parameters/UUID"
+    post:
+      tags: [sites]
+      summary: Switch an enabled backend after checking readiness on the deployment host
+      description: Compares the expected address and updates only the base URL. Routing reload is asynchronous.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_base_url, base_url]
+              properties:
+                expected_base_url: {type: string, format: uri}
+                base_url: {type: string, format: uri}
+      responses:
+        "200":
+          description: Address saved and routing reload requested
+        "400":
+          description: Invalid addresses
+        "409":
+          description: Address changed or backend missing or disabled
   /api/v1/backends/{id}/paths:
     parameters:
       - $ref: "#/components/parameters/UUID"
@@ -1101,6 +1131,21 @@ components:
         type: integer
         default: 100
         maximum: 200
+    Cursor:
+      in: query
+      name: cursor
+      allowEmptyValue: true
+      description: Pass an empty string on the first page, then next_cursor from the response. Absence of next_cursor means end of results. Requires zero offset. Total is omitted unless count=1.
+      schema:
+        type: string
+        maxLength: 128
+    Count:
+      in: query
+      name: count
+      description: Include an exact total for the matching filters in cursor mode. Legacy offset mode always includes it.
+      schema:
+        type: integer
+        enum: [0, 1]
     Offset:
       in: query
       name: offset

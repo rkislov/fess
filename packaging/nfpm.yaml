@@ -32,6 +32,8 @@ contents:
     type: config|noreplace
   - src: ../scripts/fess-maintenance.py
     dst: /usr/lib/fess/fess-maintenance.py
+  - src: ../scripts/switch-cerber.py
+    dst: /usr/lib/fess/switch-cerber.py
   - src: maintenance.env
     dst: /etc/fess/maintenance.env
     type: config|noreplace

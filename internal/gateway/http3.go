@@ -99,8 +99,10 @@ func (h *HTTP3) Close() error {
 }
 
 func http3Host(authority string) string {
-	if host, _, err := net.SplitHostPort(authority); err == nil {
-		authority = host
+	if strings.Contains(authority, ":") {
+		if host, _, err := net.SplitHostPort(authority); err == nil {
+			authority = host
+		}
 	}
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(authority)), ".")
 }
@@ -108,21 +110,23 @@ func http3Host(authority string) string {
 func (h *HTTP3) wrap(next http.Handler, store *tlssites.Store) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := http3Host(r.Host)
-		site, found := store.Lookup(host)
+		enabled, advertise, age := store.HTTP3Settings(host)
+		var sameHost bool
 		altSvc := ""
 		if r.TLS != nil {
 			// Explicitly evict previous advertisements when disabled. Overwrite
 			// upstream Alt-Svc at commit time, so it cannot bypass this gateway.
 			altSvc = "clear"
-			if h.ready.Load() && found && site.HTTP3Enabled && site.HTTP3Advertise && host == http3Host(r.TLS.ServerName) {
-				altSvc = fmt.Sprintf(`h3=":%d"; ma=%d`, h.port, site.HTTP3MaxAge)
+			sameHost = host == http3Host(r.TLS.ServerName)
+			if h.ready.Load() && enabled && advertise && sameHost {
+				altSvc = fmt.Sprintf(`h3=":%d"; ma=%d`, h.port, age)
 			}
 		}
 		w = &altSvcWriter{ResponseWriter: w, value: altSvc}
 		if r.ProtoMajor == 3 {
 			// Do not permit a disabled/unknown authority on an existing QUIC
 			// connection, including after a hot reload or certificate coalescing.
-			if r.TLS == nil || !found || !site.HTTP3Enabled || host != http3Host(r.TLS.ServerName) {
+			if r.TLS == nil || !enabled || !sameHost {
 				http.Error(w, "HTTP/3 is disabled for this authority", http.StatusMisdirectedRequest)
 				return
 			}
@@ -143,11 +147,13 @@ func (h *HTTP3) installHandler(handler http.Handler) {
 	// compatibility context too, so partial responses are reset, not completed.
 	serverContext := &http.Server{Handler: handler}
 	h.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), http.ServerContextKey, serverContext))
+		ctx := context.WithValue(r.Context(), http.ServerContextKey, serverContext)
 		if conn, ok := r.Context().Value(quicPeerKey{}).(*quic.Conn); ok {
 			peer := conn.RemoteAddr().String()
-			r = r.Clone(clientip.WithNetworkPeer(r.Context(), peer))
+			r = r.WithContext(clientip.WithNetworkPeer(ctx, peer))
 			r.RemoteAddr = peer
+		} else {
+			r = r.WithContext(ctx)
 		}
 		handler.ServeHTTP(w, r)
 	})

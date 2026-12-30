@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -115,8 +116,16 @@ func peerIP(r *http.Request) net.IP {
 // ClientHost returns the client IP string (no port) for logging / GeoIP.
 // Without trusted proxies, this is always the TCP peer.
 func (r *Resolver) ClientHost(req *http.Request) string {
+	// For direct IPv4 peers ParseAddrPort validates the canonical address.
+	// Keep the original normalization for IPv6 and nonstandard RemoteAddr.
+	if r.empty() || req.ProtoMajor >= 3 {
+		if a, err := netip.ParseAddrPort(req.RemoteAddr); err == nil && a.Addr().Is4() {
+			host, _, _ := strings.Cut(req.RemoteAddr, ":")
+			return host
+		}
+	}
 	peer := peerIP(req)
-	if !r.TrustsRequest(req) {
+	if r.empty() || req.ProtoMajor >= 3 || !r.contains(peer) {
 		if peer != nil {
 			return peer.String()
 		}

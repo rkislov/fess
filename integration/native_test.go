@@ -20,6 +20,7 @@ import (
 	fencedb "fence/db"
 	"fence/internal/api"
 	"fence/internal/gateway"
+	"fence/internal/logbatch"
 	"fence/internal/runtimebus"
 )
 
@@ -122,6 +123,15 @@ func TestNativeBackends(t *testing.T) {
 			sid := site["id"].(string)
 			be := call("POST", "/api/v1/sites/"+sid+"/backends", map[string]any{"name": "origin", "base_url": origin.URL, "priority": 1})
 			bid := be["id"].(string)
+			switchPath := "/api/v1/backends/" + bid + "/switch"
+			other := "https://candidate.test"
+			call("POST", switchPath, map[string]string{"expected_base_url": origin.URL, "base_url": other})
+			stale := httptest.NewRecorder()
+			management.ServeHTTP(stale, httptest.NewRequest("POST", "http://admin"+switchPath, strings.NewReader(fmt.Sprintf(`{"expected_base_url":%q,"base_url":%q}`, origin.URL, other))))
+			if stale.Code != 409 {
+				t.Fatalf("stale update accepted: %d", stale.Code)
+			}
+			call("POST", switchPath, map[string]string{"expected_base_url": other, "base_url": origin.URL})
 			call("POST", "/api/v1/backends/"+bid+"/paths", map[string]any{"path_prefix": "/extra", "priority": 1})
 			malwareCfg := call("GET", "/api/v1/settings/malware", nil)
 			malwareCfg["clamd"].(map[string]any)["enabled"] = false
@@ -173,6 +183,27 @@ func TestNativeBackends(t *testing.T) {
 			gw.ServeHTTP(echo, post)
 			if echo.Code != 200 || !bytes.Equal(echo.Body.Bytes(), payload) {
 				t.Fatalf("body changed after WAF evaluation: status=%d bytes=%d", echo.Code, echo.Body.Len())
+			}
+			if err := logbatch.Flush(ctx, d); err != nil {
+				t.Fatal(err)
+			}
+			first := call("GET", "/api/v1/proxy-access-logs?cursor=&limit=2", nil)
+			token, ok := first["next_cursor"].(string)
+			if !ok || token == "" || first["total"] != nil {
+				t.Fatalf("first page: %v", first)
+			}
+			second := call("GET", "/api/v1/proxy-access-logs?limit=2&count=1&cursor="+url.QueryEscape(token), nil)
+			if second["total"] != float64(4) || second["next_cursor"] != nil {
+				t.Fatalf("last page: %v", second)
+			}
+			seen := make(map[any]bool)
+			for _, page := range []map[string]any{first, second} {
+				for _, row := range page["items"].([]any) {
+					seen[row.(map[string]any)["id"]] = true
+				}
+			}
+			if len(seen) != 4 {
+				t.Fatalf("missing records across cursor boundary: %v", seen)
 			}
 			// Exercise SQL reporting on nonempty logs, including dates, JSON and binning.
 			for _, path := range []string{"/policies", "/policies/" + pid, "/sites", "/sites/" + sid + "/backends", "/backends/" + bid + "/paths", "/logs", "/logs?search=blocked", "/proxy-access-logs", "/proxy-access-logs?search=app", "/malware-scan-logs", "/dashboard/summary", "/dashboard/system", "/waf-rule-hits", "/waf-log-events", "/certificates", "/settings/acme", "/settings/auth", "/settings/siem-export", "/settings/ai", "/settings/malware", "/settings/bot-protection", "/settings/threat-feed", "/settings/rate-limit", "/ip-bypass", "/users"} {

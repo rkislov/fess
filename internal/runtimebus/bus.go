@@ -240,3 +240,15 @@ func (p *Pipeline) Exec(ctx context.Context) ([]*Result, error) {
 	p.ops = nil
 	return out, nil
 }
+
+// SwapTimestamp updates the last observation and its expiry under one lock.
+func (c *Client) SwapTimestamp(ctx context.Context, key string, now int64, ttl time.Duration) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	old := c.get(key)
+	c.values[key] = entry{value: now, expires: time.Now().Add(ttl)}
+	return old.value, nil
+}

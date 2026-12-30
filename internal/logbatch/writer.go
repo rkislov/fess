@@ -81,8 +81,17 @@ func Exec(ctx context.Context, db *sql.DB, query string, args ...any) error {
 	// Count before publishing so a fast consumer cannot make the gauge negative.
 	w.pending.Add(1)
 	prommetrics.LogPending.Inc()
+	item := record{query: query, args: args}
 	select {
-	case w.queue <- record{query: query, args: args}:
+	case w.queue <- item:
+		prommetrics.LogEnqueued.Inc()
+		return nil
+	default:
+	}
+	start := time.Now()
+	defer func() { prommetrics.LogWait.Observe(time.Since(start).Seconds()) }()
+	select {
+	case w.queue <- item:
 		prommetrics.LogEnqueued.Inc()
 		return nil
 	case <-ctx.Done():
@@ -184,7 +193,9 @@ func (w *Writer) run(ctx context.Context) {
 		}
 		for {
 			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+			started := time.Now()
 			err := w.commit(attempt, batch)
+			prommetrics.LogCommit.Observe(time.Since(started).Seconds())
 			cancel()
 			if err == nil {
 				n := int64(len(batch))
@@ -193,6 +204,7 @@ func (w *Writer) run(ctx context.Context) {
 				prommetrics.LogCommitted.Add(float64(n))
 				prommetrics.LogBatches.Inc()
 				w.failure.Store(nil)
+				clear(batch)
 				batch = batch[:0]
 				return nil
 			}
@@ -238,6 +250,9 @@ var placeholder = regexp.MustCompile(`\$(\d+)`)
 var insertValues = regexp.MustCompile(`(?is)^(\s*INSERT\s+INTO\s+.+?\s+VALUES\s*)(\(.+\))\s*$`)
 
 func (w *Writer) commit(ctx context.Context, records []record) error {
+	if fencedb.IsSQLite(w.db) {
+		return w.commitSQLite(ctx, records)
+	}
 	// Log tables have no inter-table dependencies. Keep per-query order while
 	// combining rows into one INSERT per statement shape inside one transaction.
 	groups := map[string][]record{}
@@ -255,22 +270,6 @@ func (w *Writer) commit(ctx context.Context, records []record) error {
 	defer tx.Rollback()
 	for _, query := range order {
 		group := groups[query]
-		if fencedb.IsSQLite(w.db) {
-			stmt, err := tx.PrepareContext(ctx, query)
-			if err != nil {
-				return err
-			}
-			for _, r := range group {
-				if _, err = stmt.ExecContext(ctx, r.args...); err != nil {
-					stmt.Close()
-					return err
-				}
-			}
-			if err = stmt.Close(); err != nil {
-				return err
-			}
-			continue
-		}
 		parts := insertValues.FindStringSubmatch(query)
 		if parts == nil {
 			return fmt.Errorf("unsupported log INSERT")
@@ -308,4 +307,31 @@ func eventTime(query string, args []any) (string, []any) {
 	stamped := query[:columnsEnd] + ", created_at" + query[columnsEnd:valuesEnd] + ", $" + strconv.Itoa(n+1) + query[valuesEnd:]
 	stampedQueries.Store(query, stamped)
 	return stamped, append(out, time.Now().UTC())
+}
+
+// Keep one prepared statement per producer in this transaction. SQLite can
+// reuse the compiled VM for every row, with the original event order intact.
+func (w *Writer) commitSQLite(ctx context.Context, records []record) error {
+	tx, err := w.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := make(map[string]*sql.Stmt)
+	for i := range records {
+		r := &records[i]
+		stmt := stmts[r.query]
+		if stmt == nil {
+			stmt, err = tx.PrepareContext(ctx, r.query)
+			if err != nil {
+				return err
+			}
+			stmts[r.query] = stmt
+		}
+		if _, err = stmt.ExecContext(ctx, r.args...); err != nil {
+			return err
+		}
+	}
+	// sql.Tx closes all its statements on commit or rollback.
+	return tx.Commit()
 }

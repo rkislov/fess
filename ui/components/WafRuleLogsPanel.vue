@@ -90,6 +90,9 @@
       <LogPaginationBar
         class="mt-4"
         :total="total"
+        :has-next="hasNext"
+        :shown="items.length"
+        @count="load(true)"
         :page="page"
         :page-size="pageSize"
         :busy="busy"
@@ -101,7 +104,6 @@
 </template>
 
 <script setup lang="ts">
-const { apiUrl, apiFetch } = useApi()
 const { openWafEventDetail } = useHashAppView()
 
 type Row = {
@@ -117,11 +119,7 @@ type Row = {
   created_at: string
 }
 
-const items = ref<Row[]>([])
-const err = ref('')
-const busy = ref(false)
-const total = ref(0)
-const page = ref(1)
+const { items, total, hasNext, busy, err, page, fetchPage } = useLogPages<Row>('/logs')
 const pageSize = ref(100)
 const searchQ = ref('')
 const hours = ref(0)
@@ -190,30 +188,14 @@ function reason(it: Row) {
   return '—'
 }
 
-async function load() {
-  busy.value = true
-  err.value = ''
-  try {
-    const offset = (page.value - 1) * pageSize.value
-    const q = new URLSearchParams({ limit: String(pageSize.value), offset: String(offset) })
-    appendLogQueryBase(q, { q: searchQ.value, hours: hours.value })
-    appendIfSet(q, 'action', filterAction.value)
-    appendIfSet(q, 'source_ip', filterIP.value)
-    appendIfSet(q, 'host', filterHost.value)
-    appendIfSet(q, 'rule_id', filterRule.value)
-    const data = await apiFetch<{ items: Row[]; total: number; limit: number; offset: number }>(
-      apiUrl(`/logs?${q.toString()}`),
-    )
-    items.value = data.items || []
-    total.value = typeof data.total === 'number' ? data.total : 0
-    const pages = Math.max(1, Math.ceil(total.value / pageSize.value))
-    if (page.value > pages) page.value = pages
-  } catch (e: unknown) {
-    const fe = e as { data?: { error?: string }; message?: string }
-    err.value = fe?.data?.error || fe?.message || String(e)
-  } finally {
-    busy.value = false
-  }
+async function load(count = false) {
+  const q = new URLSearchParams({ limit: String(pageSize.value) })
+  appendLogQueryBase(q, { q: searchQ.value, hours: hours.value })
+  appendIfSet(q, 'action', filterAction.value)
+  appendIfSet(q, 'source_ip', filterIP.value)
+  appendIfSet(q, 'host', filterHost.value)
+  appendIfSet(q, 'rule_id', filterRule.value)
+  await fetchPage(q, count === true)
 }
 
 onMounted(() => load())
