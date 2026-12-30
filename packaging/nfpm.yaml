@@ -10,9 +10,9 @@ section: net
 priority: optional
 overrides:
   deb:
-    depends: [ca-certificates, clamav-daemon, clamav-freshclam, passwd]
+    depends: [ca-certificates, clamav-daemon, clamav-freshclam, passwd, python3, zstd]
   rpm:
-    depends: [ca-certificates, clamav-server, clamav-update, shadow-utils]
+    depends: [ca-certificates, clamav-server, clamav-update, shadow-utils, python3, zstd]
 contents:
   - src: ../dist/fess-linux-${FESS_ARCH}
     expand: true
@@ -30,6 +30,17 @@ contents:
   - src: freshclam.conf
     dst: /etc/fess/freshclam.conf
     type: config|noreplace
+  - src: ../scripts/fess-maintenance.py
+    dst: /usr/lib/fess/fess-maintenance.py
+  - src: maintenance.env
+    dst: /etc/fess/maintenance.env
+    type: config|noreplace
+    file_info:
+      mode: 0600
+  - src: systemd/fess-maintenance.service
+    dst: /usr/lib/systemd/system/fess-maintenance.service
+  - src: systemd/fess-maintenance.timer
+    dst: /usr/lib/systemd/system/fess-maintenance.timer
   - src: systemd/fess.service
     dst: /usr/lib/systemd/system/fess.service
   - src: systemd/fess-clamd.service

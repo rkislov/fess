@@ -24,7 +24,7 @@
           и балансировкой нагрузки для каждого сайта.</p>
         <div class="actions">
           <a class="button primary" href="#install">Установить FESS <span aria-hidden="true">↗</span></a>
-          <a class="text-link" href="https://github.com/rkislov/fess/releases/tag/v2.2.15">Скачать FESS 2.2.15 →</a>
+          <a class="text-link" href="https://github.com/rkislov/fess/releases/latest">Скачать последнюю версию →</a>
         </div>
       </div>
       <div class="facts"><span>WAF и обратный прокси</span><span>SQLite / PostgreSQL</span><span>DEB · RPM · tar.gz</span><span>HTTP/1.1 · HTTP/2 · HTTP/3</span></div>
@@ -44,7 +44,7 @@
         <span class="eyebrow">02 / НАЧАЛО РАБОТЫ</span>
         <h2>Установка и обновление<br>на Linux</h2>
         <p>Одна команда установит последнюю версию. Установщик определит архитектуру, подберёт пакеты <code>fess</code> и <code>fess-xdp</code> и проверит их контрольные суммы.</p>
-        <p><a href="https://github.com/rkislov/fess/releases/tag/v2.2.15"><strong>FESS 2.2.15 ↗</strong></a> собран из того же кода, что и 2.2.14. Если у вас уже установлена версия 2.2.14, обновление необязательно.</p>
+        <p>С версии 2.2.16 можно включить <a href="https://github.com/rkislov/fess/blob/main/docs/admin-guide.md#ротация-журналов-sqlite">ежедневное сжатие копий SQLite и ротацию журналов ↗</a>. В Prometheus блокировки правилами WAF и все отказы шлюза учитываются раздельно.</p>
         <p class="muted">Нужны Python 3.8+ и curl. Для XDP требуется Linux 5.15+ с поддержкой BPF. Установку пакетов проверили на Ubuntu 24.04 и 26.04 для amd64 и arm64.</p>
       </div>
         <div class="terminal"><div class="terminal-bar"><span>LINUX / TERMINAL</span><button id="copy-install" type="button">Копировать</button></div><pre><code id="install-command">curl --retry 3 -fsSLo install-linux.py https://raw.githubusercontent.com/rkislov/fess/main/scripts/install-linux.py &amp;&amp; python3 install-linux.py</code></pre><p id="copy-status" role="status" aria-live="polite"></p><div class="terminal-note">После установки задайте пароль администратора и запустите службу. Перед обновлением сохраните резервную копию.</div><a href="https://github.com/rkislov/fess#установка-на-linux">Полная инструкция по установке ↗</a></div>

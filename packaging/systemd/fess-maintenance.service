@@ -1,0 +1,28 @@
+[Unit]
+Description=FESS SQLite backup and verified log rotation
+After=fess.service
+ConditionPathExists=/etc/fess/fess.env
+
+[Service]
+Type=oneshot
+User=fess
+Group=fess
+EnvironmentFile=/etc/fess/fess.env
+EnvironmentFile=-/etc/fess/maintenance.env
+ExecStart=/usr/bin/python3 -I -u /usr/lib/fess/fess-maintenance.py
+WorkingDirectory=/var/lib/fess
+StateDirectory=fess-maintenance
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/fess
+UMask=0077
+TimeoutStartSec=90min
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
