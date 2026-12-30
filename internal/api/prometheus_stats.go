@@ -44,22 +44,34 @@ func collectPrometheusDBStats(ctx context.Context, db *sql.DB) {
 		prommetrics.DBRowsTotal.WithLabelValues(t).Set(float64(n))
 	}
 
-	type streamQuery struct {
-		stream string
-		query  string
+	// Only the final gateway outcome records an actual refusal. Observations,
+	// redirects, challenges, the splash page and successful upgrades also
+	// have specific outcomes and must never inflate the block counters.
+	var requests, wafBlocks, gatewayBlocks int64
+	err := db.QueryRowContext(cctx, `SELECT COUNT(*),
+		COUNT(*) FILTER (WHERE outcome = 'waf_block'),
+		COUNT(*) FILTER (WHERE outcome IN (
+			'waf_block', 'rate_limit', 'bot_score_block', 'bot_cidr_block',
+			'bot_asn_block', 'bot_ja3_block', 'geo_block', 'threat_feed_block',
+			'malware_block', 'backend_ip_deny', 'websocket_disabled'))
+		FROM proxy_access_logs WHERE created_at >= NOW() - INTERVAL '1 hour'`).Scan(&requests, &wafBlocks, &gatewayBlocks)
+	if err != nil {
+		log.Printf("prometheus proxy streams: %v", err)
+	} else {
+		prommetrics.DBEventsLastHour.WithLabelValues("proxy_access").Set(float64(requests))
+		prommetrics.DBEventsLastHour.WithLabelValues("waf_blocks").Set(float64(wafBlocks))
+		prommetrics.DBEventsLastHour.WithLabelValues("gateway_blocks").Set(float64(gatewayBlocks))
 	}
-	streams := []streamQuery{
-		{"proxy_access", `SELECT COUNT(*)::bigint FROM proxy_access_logs WHERE created_at >= NOW() - INTERVAL '1 hour'`},
-		{"waf_hits", `SELECT COUNT(*)::bigint FROM waf_logs WHERE created_at >= NOW() - INTERVAL '1 hour'`},
-		{"malware_scans", `SELECT COUNT(*)::bigint FROM malware_scan_logs WHERE created_at >= NOW() - INTERVAL '1 hour' AND scan_result IS DISTINCT FROM 'skipped'`},
-		{"waf_blocks", `SELECT COUNT(*)::bigint FROM proxy_access_logs WHERE created_at >= NOW() - INTERVAL '1 hour' AND outcome NOT IN ('proxied', 'proxied_static')`},
-	}
-	for _, s := range streams {
+
+	for stream, query := range map[string]string{
+		"waf_hits":      `SELECT COUNT(*) FROM waf_logs WHERE created_at >= NOW() - INTERVAL '1 hour'`,
+		"malware_scans": `SELECT COUNT(*) FROM malware_scan_logs WHERE created_at >= NOW() - INTERVAL '1 hour' AND scan_result IS DISTINCT FROM 'skipped'`,
+	} {
 		var n int64
-		if err := db.QueryRowContext(cctx, s.query).Scan(&n); err != nil {
-			log.Printf("prometheus stream %s: %v", s.stream, err)
+		if err := db.QueryRowContext(cctx, query).Scan(&n); err != nil {
+			log.Printf("prometheus stream %s: %v", stream, err)
 			continue
 		}
-		prommetrics.DBEventsLastHour.WithLabelValues(s.stream).Set(float64(n))
+		prommetrics.DBEventsLastHour.WithLabelValues(stream).Set(float64(n))
 	}
 }

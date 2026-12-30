@@ -56,9 +56,18 @@ jobs:
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$version"
             test "$("$package" version | awk '{print $NF}')" = "$version"
           done
+          # Hosted runners can already have a listener on 443. Isolate
+          # both gateway ports on loopback, retaining the package defaults.
+          sudo sed -i -e 's/^WAF_LISTEN_ADDR=.*/WAF_LISTEN_ADDR=127.0.0.1:19080/' \
+            -e 's/^WAF_TLS_LISTEN_ADDR=.*/WAF_TLS_LISTEN_ADDR=127.0.0.1:19443/' /etc/fess/fess.env
           sudo systemctl start fess
-          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8082/healthz
+          if ! curl -fsS --retry 60 --retry-connrefused --retry-delay 1 http://127.0.0.1:8082/healthz; then
+            sudo journalctl -u fess -u fess-clamd --no-pager -n 50
+            exit 1
+          fi
           curl -fsS http://127.0.0.1:8082/ | grep -q '/_nuxt/'
+          curl -fsS http://127.0.0.1:19080/ | grep FESS
+          ss -Hltn 'sport = :19443' | grep -F '127.0.0.1:19443'
           test "$(systemctl is-enabled fess-xdp.service || true)" = disabled
           systemctl is-active fess-xdp-control.service
           fess-xdp --check --config /etc/fess/xdp.json.example

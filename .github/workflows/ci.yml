@@ -22,6 +22,11 @@ jobs:
         run: scripts/build.sh
       - name: Test XDP chart sampling
         run: npm --prefix ui test
+      - name: Check SQLite backup, rotation and SIEM retention
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y sqlite3 zstd
+          python3 scripts/test_maintenance.py
       - name: Start OS PostgreSQL
         run: |
           sudo systemctl start postgresql
@@ -54,17 +59,24 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ./dist/fess_2.1.0_amd64.deb
+          # Keep CI isolated from listeners on the runner's public ports.
+          sudo sed -i -e 's/^WAF_LISTEN_ADDR=.*/WAF_LISTEN_ADDR=127.0.0.1:19080/' \
+            -e 's/^WAF_TLS_LISTEN_ADDR=.*/WAF_TLS_LISTEN_ADDR=127.0.0.1:19443/' /etc/fess/fess.env
           sudo systemctl start fess
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8082/healthz; then break; fi
-            sleep 1
-          done
-          curl --fail http://127.0.0.1:8082/healthz
+          if ! curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8082/healthz; then
+            sudo journalctl -u fess -u fess-clamd --no-pager -n 50
+            exit 1
+          fi
           curl --fail http://127.0.0.1:8082/ | grep '/_nuxt/'
-          curl --fail http://127.0.0.1/ | grep FESS
+          curl --fail http://127.0.0.1:19080/ | grep FESS
+          ss -Hltn 'sport = :19443' | grep -F '127.0.0.1:19443'
           sudo systemctl restart fess
           curl --retry 10 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:8082/healthz
           sudo journalctl -u fess --no-pager -n 20
+          test "$(systemctl is-enabled fess-maintenance.timer || true)" = disabled
+          sudo systemctl start fess-maintenance.service
+          sudo find /var/lib/fess-maintenance -name 'fess-*.db.zst' -type f | grep -q .
+          curl --fail http://127.0.0.1:8082/healthz
 
   xdp:
     runs-on: ubuntu-latest
