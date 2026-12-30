@@ -98,8 +98,7 @@ func TestFailedBatchRetainedAndRetried(t *testing.T) {
 }
 func TestBoundedQueueBackpressure(t *testing.T) {
 	// An intentionally unstarted writer fills a one-slot queue deterministically.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
+	ctx := context.Background()
 	db, err := fencedb.Open(ctx, "sqlite", filepath.Join(t.TempDir(), "bounded.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -111,8 +110,12 @@ func TestBoundedQueueBackpressure(t *testing.T) {
 	if err = Exec(ctx, db, `INSERT INTO events(value) VALUES($1)`, "first"); err != nil {
 		t.Fatal(err)
 	}
-	if err = Exec(ctx, db, `INSERT INTO events(value) VALUES($1)`, "second"); err == nil {
-		t.Fatal("full queue must block until cancellation, not silently drop")
+	// Only the blocked enqueue is timed. Opening SQLite can exceed the
+	// deadline on a busy CI runner.
+	blocked, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	if err = Exec(blocked, db, `INSERT INTO events(value) VALUES($1)`, "second"); err != context.DeadlineExceeded {
+		t.Fatalf("full queue: got %v, want context deadline exceeded", err)
 	}
 	if w.pending.Load() != 1 {
 		t.Fatalf("pending count=%d", w.pending.Load())
