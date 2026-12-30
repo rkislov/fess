@@ -224,7 +224,7 @@ func postgresColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, [
 	return names, types, rows.Err()
 }
 func transferTables(ctx context.Context, d *sql.DB) ([]string, error) {
-	rows, err := d.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'fence_schema_migrations' ORDER BY name`)
+	rows, err := d.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('fence_schema_migrations','fess_log_totals') ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}

@@ -22,3 +22,23 @@ func TestZonesAndTransforms(t *testing.T) {
 		}
 	}
 }
+
+func TestRawBodyByteOperators(t *testing.T) {
+	r := httptest.NewRequest("POST", "/upload", nil)
+	for _, tc := range []struct {
+		op, value  string
+		transforms []string
+	}{
+		{"equals", "ABC\x00xyz", nil}, {"contains", "C\x00x", nil},
+		{"startsWith", "ABC", nil}, {"endsWith", "xyz", nil}, {"regex", "^ABC.xyz$", nil},
+		{"equals", "abc\x00xyz", []string{"lowercase"}},
+	} {
+		c, err := Compile(Expression{Zones: []string{"RAW_BODY"}, Transform: tc.transforms, Match: &Match{Type: tc.op, Value: tc.value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Matches(r, []byte("ABC\x00xyz")) || c.Matches(r, []byte("abc!")) {
+			t.Fatal(tc.op)
+		}
+	}
+}

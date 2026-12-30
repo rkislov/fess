@@ -98,6 +98,7 @@ ORDER BY priority ASC, created_at ASC`
 	if err := rows.Err(); err != nil {
 		return CompiledPolicy{}, fmt.Errorf("iterate rules: %w", err)
 	}
+	cp.indexBody()
 	return cp, nil
 }
 

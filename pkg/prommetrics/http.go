@@ -64,6 +64,10 @@ func normalizePath(p string) string {
 	if p == "" {
 		return "/"
 	}
+	// A UUID needs at least 32 bytes, even without separators.
+	if len(p) <= 32 && p[0] == '/' {
+		return p
+	}
 	parts := strings.Split(p, "/")
 	for i, part := range parts {
 		if part == "" {

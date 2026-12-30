@@ -12,6 +12,16 @@ import (
 const namespace = "fence"
 
 var (
+	GatewayStage = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "gateway_stage_seconds", Help: "Sampled gateway stage latency by configured site and inbound protocol.",
+		Buckets: prometheus.ExponentialBuckets(0.000001, 4, 14),
+	}, []string{"site", "protocol", "stage"})
+	RequestSize = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: "gateway_body_bytes", Help: "Sampled size of buffered request bodies.",
+		Buckets: []float64{0, 1024, 4096, 16384, 65536, 262144, 1048576, 8388608, 33554432},
+	}, []string{"site", "protocol"})
+	LogWait        = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Name: "log_queue_wait_seconds", Help: "Time blocked by a full gateway log queue.", Buckets: prometheus.ExponentialBuckets(0.000001, 4, 13)})
+	LogCommit      = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Name: "log_batch_commit_seconds", Help: "Time to commit each log batch, including failed attempts.", Buckets: prometheus.ExponentialBuckets(0.00001, 4, 12)})
 	LogPending     = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: "log_pending", Help: "Gateway log records awaiting commit."})
 	LogEnqueued    = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Name: "log_enqueued_total", Help: "Gateway log records queued."})
 	LogCommitted   = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Name: "log_committed_total", Help: "Gateway log records committed."})
@@ -68,7 +78,7 @@ var (
 		prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "db_rows_total",
-			Help:      "Approximate row counts in PostgreSQL tables.",
+			Help:      "Rows in FESS database tables.",
 		},
 		[]string{"table"},
 	)
@@ -93,6 +103,7 @@ func initRegistry() {
 		registry.MustRegister(collectors.NewGoCollector())
 		registry.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 		registry.MustRegister(
+			GatewayStage, RequestSize, LogWait, LogCommit,
 			LogPending, LogEnqueued, LogCommitted, LogRejected, LogWriteErrors, LogBatches,
 			HTTPRequestsTotal,
 			HTTPRequestDuration,

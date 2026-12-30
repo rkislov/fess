@@ -12,14 +12,16 @@ type Snapshot struct {
 }
 
 type CompiledPolicy struct {
-	ID       string         `json:"id"`
-	Name     string         `json:"name"`
-	Mode     string         `json:"mode"`
-	Priority int            `json:"priority"`
-	Rules    []CompiledRule `json:"rules"`
+	bodyIndex *bodyIndex
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Mode      string         `json:"mode"`
+	Priority  int            `json:"priority"`
+	Rules     []CompiledRule `json:"rules"`
 }
 
 type CompiledRule struct {
+	BodyMask     uint64 `json:"-"`
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Action       string `json:"action"`

@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"fence/pkg/routing"
 )
@@ -30,16 +30,33 @@ type Entry struct {
 // Lookup uses the same priority order as TLS certificate selection. A disabled
 // HTTP/3 entry must not fall through to a later wildcard certificate.
 func (s *Store) Lookup(host string) (Entry, bool) {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "" {
-		return Entry{}, false
-	}
-	for _, e := range s.Current().Entries {
-		if routing.HostMatch(e.HostPattern, host) {
-			return e, true
-		}
+	if e := s.lookup(host); e != nil {
+		return *e, true
 	}
 	return Entry{}, false
+}
+
+// HTTP3Settings returns metadata without copying the certificate chain.
+func (s *Store) HTTP3Settings(host string) (enabled, advertise bool, age int) {
+	if e := s.lookup(host); e != nil {
+		return e.HTTP3Enabled, e.HTTP3Advertise, e.HTTP3MaxAge
+	}
+	return false, false, 0
+}
+
+func (s *Store) lookup(host string) *Entry {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return nil
+	}
+	entries := s.Current().Entries
+	for i := range entries {
+		e := &entries[i]
+		if routing.HostMatch(e.HostPattern, host) {
+			return e
+		}
+	}
+	return nil
 }
 
 // GetHTTP3Certificate requires an explicitly enabled SNI, including on resumed
@@ -52,22 +69,14 @@ func (s *Store) GetHTTP3Certificate(hello *tls.ClientHelloInfo) (*tls.Certificat
 }
 
 // Store is an atomic TLS credential snapshot for the gateway.
-type Store struct {
-	mu   sync.RWMutex
-	snap Snapshot
-}
+type Store struct{ snap atomic.Pointer[Snapshot] }
 
-func (s *Store) Swap(next Snapshot) {
-	s.mu.Lock()
-	s.snap = next
-	s.mu.Unlock()
-}
-
-// Current returns the latest snapshot (copy safe for read-only iteration).
+func (s *Store) Swap(next Snapshot) { s.snap.Store(&next) }
 func (s *Store) Current() Snapshot {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.snap
+	if p := s.snap.Load(); p != nil {
+		return *p
+	}
+	return Snapshot{}
 }
 
 // GetCertificate implements tls.Config.GetCertificate.

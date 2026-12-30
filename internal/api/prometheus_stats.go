@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	fencedb "fence/db"
 	"fence/pkg/prommetrics"
 )
 
@@ -18,11 +19,19 @@ func runPrometheusDBCollector(ctx context.Context, db *sql.DB) {
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	reconcile := time.NewTicker(24 * time.Hour)
+	defer reconcile.Stop()
 	collectPrometheusDBStats(ctx, db)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-reconcile.C:
+			if fencedb.IsSQLite(db) {
+				if err := reconcileLogTotals(ctx, db); err != nil {
+					log.Printf("reconcile log totals: %v", err)
+				}
+			}
 		case <-tick.C:
 			collectPrometheusDBStats(ctx, db)
 		}
@@ -37,7 +46,12 @@ func collectPrometheusDBStats(ctx context.Context, db *sql.DB) {
 	for _, t := range tables {
 		var n int64
 		q := "SELECT COUNT(*)::bigint FROM " + t
-		if err := db.QueryRowContext(cctx, q).Scan(&n); err != nil {
+		var args []any
+		if t != "users" && fencedb.IsSQLite(db) {
+			q = "SELECT n FROM fess_log_totals WHERE stream=$1"
+			args = []any{t}
+		}
+		if err := db.QueryRowContext(cctx, q, args...).Scan(&n); err != nil {
 			log.Printf("prometheus db stats %s: %v", t, err)
 			continue
 		}
@@ -74,4 +88,21 @@ func collectPrometheusDBStats(ctx context.Context, db *sql.DB) {
 		}
 		prommetrics.DBEventsLastHour.WithLabelValues(stream).Set(float64(n))
 	}
+}
+
+// Check from a single read snapshot. Only repair under a write transaction on
+// drift, recounting inside the statement to include concurrent log commits.
+func reconcileLogTotals(ctx context.Context, d *sql.DB) error {
+	for _, t := range []string{"proxy_access_logs", "waf_logs", "malware_scan_logs", "audit_logs"} {
+		var ok bool
+		if err := d.QueryRowContext(ctx, "SELECT COALESCE((SELECT n FROM fess_log_totals WHERE stream=$1),-1)=(SELECT COUNT(*) FROM "+t+")", t).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			if _, err := d.ExecContext(ctx, "INSERT OR REPLACE INTO fess_log_totals(stream,n) SELECT $1,COUNT(*) FROM "+t, t); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

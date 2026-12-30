@@ -185,6 +185,9 @@ func (t *backendTLSPickTransport) cloneWithIdleTimeout(insecure, ws bool, idle t
 }
 
 func (t *backendTLSPickTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if trace, ok := req.Context().Value(timingKey{}).(*timings); ok && !isWebSocketUpgrade(req) {
+		req = trace.upstream(req)
+	}
 	rt := t.transportFor(req)
 	if bt, ok := routing.BackendTimeoutsFromContext(req.Context()); ok && bt.Timeout > 0 {
 		ctx, cancel := context.WithTimeout(req.Context(), bt.Timeout)
@@ -206,11 +209,26 @@ type cancelBody struct {
 
 func (b *cancelBody) Close() error { defer b.cancel(); return b.ReadCloser.Close() }
 
+type proxyBufferPool struct{ pool sync.Pool }
+
+func (p *proxyBufferPool) Get() []byte {
+	if b := p.pool.Get(); b != nil {
+		return b.(*[32768]byte)[:]
+	}
+	return make([]byte, 32768)
+}
+func (p *proxyBufferPool) Put(b []byte) {
+	if len(b) == 32768 {
+		p.pool.Put((*[32768]byte)(b))
+	}
+}
+
 type selectedRouteKey struct{}
 
 func newDynamicReverseProxy(defaultUpstream *url.URL, store *routing.Store, ipRes *clientip.Resolver) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		FlushInterval: 100 * time.Millisecond,
+		BufferPool:    &proxyBufferPool{},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			log.Printf("upstream error: %v", err)
 			writeFESSError(w, http.StatusBadGateway, pageError, "Бэкенд недоступен", "FESS не смог связаться с upstream. Проверьте сайт и бэкенд в панели.")

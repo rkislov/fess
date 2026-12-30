@@ -3,6 +3,7 @@
 package appsecadapt
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -162,7 +163,31 @@ func (c *Compiled) Matches(r *http.Request, body []byte) bool {
 				return true
 			}
 		case "RAW_BODY":
-			if check(string(body)) {
+			if len(c.expr.Transform) == 0 {
+				target := []byte(c.expr.Match.Value)
+				switch c.expr.Match.Type {
+				case "equals":
+					if bytes.Equal(body, target) {
+						return true
+					}
+				case "contains":
+					if bytes.Contains(body, target) {
+						return true
+					}
+				case "startsWith":
+					if bytes.HasPrefix(body, target) {
+						return true
+					}
+				case "endsWith":
+					if bytes.HasSuffix(body, target) {
+						return true
+					}
+				case "regex":
+					if c.re.Match(body) {
+						return true
+					}
+				}
+			} else if check(string(body)) {
 				return true
 			}
 		case "HEADERS":

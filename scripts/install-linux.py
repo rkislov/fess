@@ -182,8 +182,9 @@ def source_build(release, dest):
     for app in APPS:
         subprocess.run(["go", "build", "-trimpath", "-ldflags", f"-s -w -X main.version={release.version}",
                         "-o", str(dest / app), "./cmd/" + app], cwd=source, env=env, check=True)
-    if (source / "scripts/fess-maintenance.py").is_file():
-        shutil.copyfile(source / "scripts/fess-maintenance.py", dest / "fess-maintenance.py")
+    for helper in ("fess-maintenance.py", "switch-cerber.py"):
+        if (source / "scripts" / helper).is_file():
+            shutil.copyfile(source / "scripts" / helper, dest / helper)
     shutil.copyfile(source / "packaging/xdp.json.example", dest / "xdp.json.example")
 
 
@@ -204,7 +205,7 @@ def portable_install(release, root, force_source):
         try:
             if not force_source and all(name in release.assets for name in archives):
                 for name, wanted in zip(archives, [{"fess"}, {"fess-xdp", "xdp.json.example"}]):
-                    unpack(release.get(name), stage, wanted, optional=("fess-maintenance.py",) if "fess" in wanted else ())
+                    unpack(release.get(name), stage, wanted, optional=("fess-maintenance.py", "switch-cerber.py") if "fess" in wanted else ())
             else:
                 source_build(release, stage)
             for app in APPS:

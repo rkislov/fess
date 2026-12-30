@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +112,10 @@ func NewWithHTTP3(ctx context.Context, db *sql.DB, state *runtimebus.Client, htt
 			redirects[parts[0]] = parts[1]
 		}
 	}
+	sampleEvery, err := strconv.Atoi(getenv("FESS_TIMING_SAMPLE_EVERY", "16"))
+	if err != nil || sampleEvery < 0 {
+		sampleEvery = 16
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveACMEHTTP01(w, r, db) {
 			return
@@ -128,7 +134,13 @@ func NewWithHTTP3(ctx context.Context, db *sql.DB, state *runtimebus.Client, htt
 		if !enforceBackendIPAllow(w, r, mr, db, ipRes) {
 			return
 		}
-		r = r.WithContext(context.WithValue(r.Context(), selectedRouteKey{}, &mr))
+		routeCtx := context.WithValue(r.Context(), selectedRouteKey{}, &mr)
+		var timings *timings
+		if sampleEvery > 0 && rand.IntN(sampleEvery) == 0 {
+			routeCtx, timings = traceRequest(routeCtx, mr.SitePattern, r.ProtoMajor)
+			defer timings.finish()
+		}
+		r = r.WithContext(routeCtx)
 		ipBypassed := clientIPBypassed(bypassStore, clientHost)
 
 		var gateTF threatFeedGateResult
@@ -166,7 +178,17 @@ func NewWithHTTP3(ctx context.Context, db *sql.DB, state *runtimebus.Client, htt
 		if maxRead <= 0 {
 			maxRead = 32 << 20
 		}
-		body, err := readRequestBody(r, maxRead)
+		var started time.Time
+		if timings != nil {
+			started = time.Now()
+		}
+		body, upload, err := readUpload(r, maxRead)
+		if timings != nil {
+			timings.observe("request_read", time.Since(started))
+			if err == nil {
+				prommetrics.RequestSize.WithLabelValues(timings.site, timings.proto).Observe(float64(len(body)))
+			}
+		}
 		if err != nil {
 			if strings.Contains(err.Error(), "exceeds max_bytes") {
 				writeFESSError(w, http.StatusRequestEntityTooLarge, pageError, "Слишком большой запрос", "Тело запроса превысило лимит сканирования FESS.")
@@ -175,7 +197,14 @@ func NewWithHTTP3(ctx context.Context, db *sql.DB, state *runtimebus.Client, htt
 			writeFESSError(w, http.StatusBadRequest, pageError, "Некорректный запрос", "FESS не смог прочитать тело запроса.")
 			return
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+		if upload != nil {
+			defer upload.Close()
+			r.Body = upload
+		} else if len(body) == 0 {
+			r.Body = http.NoBody
+		} else {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 
 		if len(body) > 0 {
 			tfSnap := tfStore.Current()
@@ -207,12 +236,18 @@ func NewWithHTTP3(ctx context.Context, db *sql.DB, state *runtimebus.Client, htt
 			}
 		}
 
+		if timings != nil {
+			started = time.Now()
+		}
 		snapshot := store.Current()
 		var decision engine.Decision
 		if ipBypassed {
 			decision = engine.Decision{Action: "allow", Reason: "ip bypass allowlist"}
 		} else {
 			decision = evaluator.EvaluateBody(r, snapshot, mr.PolicyID, clientHost, body)
+		}
+		if timings != nil {
+			timings.observe("waf", time.Since(started))
 		}
 		effectiveAction := decision.Action
 		if decision.PolicyMode == "log" && (decision.Action == "block" || decision.Action == "redirect" || decision.Action == "replace") {
@@ -331,13 +366,13 @@ func writeWAFLog(ctx context.Context, db *sql.DB, r *http.Request, decision engi
 		requestID = fmt.Sprintf("req-%d", time.Now().UnixNano())
 	}
 
-	details, _ := json.Marshal(map[string]any{
-		"reason":         decision.Reason,
-		"policy_mode":    decision.PolicyMode,
-		"effective":      effectiveAction,
-		"originalAction": decision.Action,
-		"http_version":   r.Proto,
-	})
+	details, _ := json.Marshal(struct {
+		Reason    string `json:"reason"`
+		Mode      string `json:"policy_mode"`
+		Effective string `json:"effective"`
+		Original  string `json:"originalAction"`
+		Protocol  string `json:"http_version"`
+	}{decision.Reason, decision.PolicyMode, effectiveAction, decision.Action, r.Proto})
 	h := publicHostHeader(r, ipRes)
 	srcIP := ipRes.ClientHost(r)
 	if srcIP == "" {

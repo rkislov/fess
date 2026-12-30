@@ -89,6 +89,9 @@
     <footer class="shrink-0 border-t border-white/10 px-4 py-3 sm:px-6">
       <LogPaginationBar
         :total="total"
+        :has-next="hasNext"
+        :shown="items.length"
+        @count="reload(true)"
         :page="page"
         :page-size="pageSize"
         :busy="busy"
@@ -111,7 +114,6 @@ const emit = defineEmits<{
   openEvent: [id: number]
 }>()
 
-const { apiUrl, apiFetch } = useApi()
 
 type Row = {
   id: number
@@ -133,12 +135,8 @@ function onSearch() {
   page.value = 1
   void reload()
 }
-const items = ref<Row[]>([])
-const total = ref(0)
-const page = ref(1)
+const { items, total, hasNext, busy, err, page, fetchPage } = useLogPages<Row>('/waf-log-events')
 const pageSize = ref(50)
-const busy = ref(false)
-const err = ref('')
 
 function shortId(id: string) {
   if (!id) return ''
@@ -157,27 +155,15 @@ function openDetail(id: number) {
   emit('openEvent', id)
 }
 
-async function reload() {
-  busy.value = true
-  err.value = ''
-  try {
-    const q = new URLSearchParams({
-      hours: String(hours.value),
-      limit: String(pageSize.value),
-      offset: String((page.value - 1) * pageSize.value),
-    })
-    appendLogQueryBase(q, { q: searchQ.value, hours: hours.value })
-    if (filterRule.value) q.set('rule_id', filterRule.value)
-    if (filterAction.value) q.set('action', filterAction.value)
-    const data = await apiFetch<{ items: Row[]; total: number }>(apiUrl(`/waf-log-events?${q}`))
-    items.value = data.items || []
-    total.value = data.total ?? 0
-  } catch (e: unknown) {
-    const fe = e as { data?: { error?: string }; message?: string }
-    err.value = fe?.data?.error || fe?.message || String(e)
-  } finally {
-    busy.value = false
-  }
+async function reload(count = false) {
+  const q = new URLSearchParams({
+    hours: String(hours.value),
+    limit: String(pageSize.value),
+  })
+  appendLogQueryBase(q, { q: searchQ.value, hours: hours.value })
+  if (filterRule.value) q.set('rule_id', filterRule.value)
+  if (filterAction.value) q.set('action', filterAction.value)
+  await fetchPage(q, count === true)
 }
 
 function onPage(p: number) {
