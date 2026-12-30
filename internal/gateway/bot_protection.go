@@ -241,6 +241,14 @@ func applyBotProtectionGate(
 		}
 	}
 
+	// Only reconsider a score-based decision. Keep geo, JA3, feed, rate limits
+	// and the subsequent WAF policy in force for verified crawlers.
+	if action != "allow" &&
+		searchRequest(r, publicHostHeader(r, ipRes), searchHost()) &&
+		searchVerifier.verified(r.Context(), clientHost) {
+		action = "allow"
+	}
+
 	switch action {
 	case "block":
 		return botFinish(w, r, db, mr, ipRes, snap, "bot_score_block", detail, true, map[string]any{"score": score.Score, "reasons": score.Reasons})
